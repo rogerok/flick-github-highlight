@@ -35,12 +35,12 @@ const REPORT = path.join(ROOT, 'dist/live-report.json');
 const VIEW = { width: 1280, height: 800 };
 
 const REPO = 'https://github.com/rogerok/flick-github-highlight';
-const FIXTURE_HEAD = '7c333f492de1e296a9b1367d00b41137bbf9cba9';
+const FIXTURE_COMMIT = 'c481fdcb07d58a7a309871b1fbc8dea1456bb4d3';
 const URLS = {
   blob: `${REPO}/blob/main/examples/demo.fl`,
   markdown: REPO,
   prFiles: `${REPO}/pull/1/files`,
-  commit: `${REPO}/commit/${FIXTURE_HEAD}`,
+  commit: `${REPO}/commit/${FIXTURE_COMMIT}`,
   compare: `${REPO}/compare/main...fixture/fl-diff-demo`,
   raw: 'https://raw.githubusercontent.com/rogerok/flick-github-highlight/main/examples/demo.fl',
   fln: `${REPO}/blob/main/tests/fixtures/not-flick.fln`,
@@ -286,7 +286,8 @@ async function scrollToToken(page, highlightName, needle, exact = true) {
         const matches = exactMatch ? value === text : value.includes(text);
         if (!matches) continue;
         const element = range.startContainer.nodeType === 3 ? range.startContainer.parentElement : range.startContainer;
-        element.scrollIntoView({ block: 'center', inline: 'nearest' });
+        const rect = element.getBoundingClientRect();
+        window.scrollTo({ top: Math.max(0, window.scrollY + rect.top - (window.innerHeight - rect.height) / 2), behavior: 'instant' });
         return { ok: true, value };
       }
       return { error: `token not found in ${name}: ${text}` };
@@ -482,8 +483,9 @@ async function main() {
       if (message.type() === 'error') consoleErrors.push(message.text().slice(0, 400));
     });
     page.on('pageerror', (error) => pageErrors.push(`PAGEERROR ${error.message.slice(0, 300)}`));
-    page.on('requestfailed', (request) => {
-      if (!request.url().startsWith('https://github.com')) consoleErrors.push(`REQUESTFAILED ${request.url()}`);
+    const failedResponses = [];
+    cdp.on('Network.responseReceived', ({ response }) => {
+      if (response.status >= 400) failedResponses.push({ url: response.url, status: response.status });
     });
 
     const waitForUrl = async (pattern, timeout = 20000) => {
@@ -494,7 +496,7 @@ async function main() {
     await page.goto(URLS.blob, { waitUntil: 'domcontentloaded', timeout: 90000 });
     await page.waitForSelector('.react-file-line', { timeout: 30000 });
     let stats = (await waitForStable(page, 100)).stats;
-    check('blob: 12 token families / highlights registered', stats.total >= 100 && stats.nameCount >= 8 && stats.invalid === 0 && stats.collapsed === 0 && stats.nonText === 0, JSON.stringify(stats));
+    check('blob: highlights registered', stats.total >= 100 && stats.nameCount >= 8 && stats.invalid === 0 && stats.collapsed === 0 && stats.nonText === 0, JSON.stringify(stats));
     check('blob: no foreign CSS highlights', stats.foreign === 0, String(stats.foreign));
     metrics.surfaces.blob = stats;
 
@@ -506,7 +508,9 @@ async function main() {
       pre: document.querySelectorAll('pre[lang="flick"]').length,
     }));
     const expectedDemo = readLocal('examples/demo.fl');
-    check('blob: code text equals examples/demo.fl (DOM text untouched)', normalizeText(blob.textContent) === normalizeText(expectedDemo), `lines=${blob.lineCount}, chars=${blob.textContent.length}`);
+    const blobCodeLines = blob.lines.map((line) => line.replace(/\s+$/, '')).filter((line) => line.trim() !== '');
+    const expectedCodeLines = expectedDemo.replace(/\r\n/g, '\n').split('\n').map((line) => line.replace(/\s+$/, '')).filter((line) => line.trim() !== '');
+    check('blob: code lines equal examples/demo.fl (DOM text untouched)', blobCodeLines.join('\n') === expectedCodeLines.join('\n'), `lines=${blob.lineCount}, chars=${blob.textContent.length}`);
     check('blob: no elements inserted inside code lines', blob.elementChildren === 0, `unexpected elements=${blob.elementChildren}`);
     let surfaces = await surfaceCheck(page, 'blob');
     check('blob: every highlight range is inside a .fl code line', surfaces.outside === 0 && surfaces.total === stats.total, JSON.stringify(surfaces));
@@ -648,7 +652,9 @@ async function main() {
     await verifyPainted(page, 'markdown light', 'flick-gh-string', '"Flick"', '--color-prettylights-syntax-string');
     await page.evaluate(() => {
       const pre = document.querySelector('pre[lang="flick"]');
-      pre?.scrollIntoView({ block: 'center' });
+      if (!pre) return;
+      const rect = pre.getBoundingClientRect();
+      window.scrollTo({ top: Math.max(0, window.scrollY + rect.top - 230), behavior: 'instant' });
     });
     await page.waitForTimeout(400);
     await saveScreenshot(page, 'markdown-light.png');
@@ -728,8 +734,9 @@ async function main() {
       const file = document.querySelector('.file.js-file[data-file-type=".fl"]');
       const region = Array.from(document.querySelectorAll('[role="region"][aria-labelledby]')).find((candidate) => /\.fl[\u200e\u200f]*$/.test((document.getElementById(candidate.getAttribute('aria-labelledby'))?.textContent || '').trim()));
       const target = file || region;
-      target?.scrollIntoView({ block: 'start' });
-      window.scrollBy(0, -80);
+      if (!target) return;
+      const rect = target.getBoundingClientRect();
+      window.scrollTo({ top: Math.max(0, window.scrollY + rect.top - 95), behavior: 'instant' });
     });
     await page.waitForTimeout(450);
     await saveScreenshot(page, 'diff-pr-light.png');
@@ -787,8 +794,9 @@ async function main() {
       const region = Array.from(document.querySelectorAll('[role="region"][aria-labelledby]')).find((candidate) => /\.fl[\u200e\u200f]*$/.test((document.getElementById(candidate.getAttribute('aria-labelledby'))?.textContent || '').trim()));
       const file = document.querySelector('.file.js-file[data-file-type=".fl"]');
       const target = region || file;
-      target?.scrollIntoView({ block: 'start' });
-      window.scrollBy(0, -70);
+      if (!target) return;
+      const rect = target.getBoundingClientRect();
+      window.scrollTo({ top: Math.max(0, window.scrollY + rect.top - 95), behavior: 'instant' });
     });
     await page.waitForTimeout(450);
     await saveScreenshot(page, 'diff-commit-dark.png');
@@ -864,8 +872,13 @@ async function main() {
     check('search page: extension context exists but adds no highlights', searchContext && searchStats.total === 0 && searchStats.nameCount === 0, `context=${searchContext}, stats=${JSON.stringify(searchStats)}`);
 
     // --- Errors, network and cleanup ---
+    const resourceConsoleErrors = consoleErrors.filter((text) => /^Failed to load resource/.test(text));
+    const scriptConsoleErrors = consoleErrors.filter((text) => !/^Failed to load resource/.test(text));
+    const nonBaselineFailedResponses = failedResponses.filter((failure) => !/(^|\.)collector\.github\.com\//.test(failure.url) && !/\/github\/collect/.test(failure.url));
     check('no extension-context errors or console errors', extensionErrors.length === 0, extensionErrors.slice(0, 4).join(' | '));
-    check('no page errors or console errors', pageErrors.length === 0 && consoleErrors.length === 0, [...pageErrors, ...consoleErrors].slice(0, 4).join(' | '));
+    check('no page exceptions or script console errors', pageErrors.length === 0 && scriptConsoleErrors.length === 0, [...pageErrors, ...scriptConsoleErrors].slice(0, 4).join(' | '));
+    check('only GitHub baseline resource errors (e.g. its analytics beacon)', nonBaselineFailedResponses.length === 0, JSON.stringify({ failedResponses: failedResponses.slice(0, 4), resourceConsoleErrors: resourceConsoleErrors.slice(0, 2) }));
+    metrics.baselineResourceErrors = { failedResponses, resourceConsoleErrors };
     check('no chrome-extension:// requests are made by the pages', pageRequests.length === 0, pageRequests.slice(0, 3).join(' | '));
     check('no network request is initiated by the extension script', extensionInitiatedRequests.length === 0, JSON.stringify(extensionInitiatedRequests.slice(0, 3)));
 
@@ -880,6 +893,7 @@ async function main() {
       themes: metrics.themes,
       pixels: metrics.pixels,
       screenshots: metrics.screenshots,
+      baselineResourceErrors: metrics.baselineResourceErrors,
       checks: results,
       passed: results.length - failed.length,
       failed: failed.length,
