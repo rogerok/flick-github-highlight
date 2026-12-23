@@ -186,3 +186,5 @@ registers CSS highlights; it does not modify site data or page DOM.
   [`assets/LICENSE`](assets/LICENSE).
 - The compiled bundle embeds Flick's generated runtime (MIT).
 - Project code is released under the [MIT License](LICENSE).
+
+<!-- Verification fixture: this README change exists only so the fixture pull request also contains a non-.fl file diff. -->
