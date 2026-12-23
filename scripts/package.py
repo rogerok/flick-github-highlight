@@ -9,7 +9,8 @@ Steps:
      manifest.json, the compiled Flick bundle, start.js, highlight.css,
      icons and the license notices.
   3. Write a deterministic ZIP (fixed timestamps, sorted entries, manifest
-     at the archive root) to dist/flick-github-highlight-<version>.zip.
+     at the archive root) to dist/flick-github-highlight-<version>.zip and
+     copy it to store/ for the owner's manual upload.
 
 Run from the repository root: python3 scripts/package.py
 """
@@ -103,9 +104,15 @@ def main() -> int:
             info.create_system = 3
             archive.writestr(info, data)
 
+    # Keep the owner-ready copy in store/ in sync with dist/.
+    store_zip = ROOT / "store" / zip_path.name
+    store_zip.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(zip_path, store_zip)
+
     digest = hashlib.sha256(zip_path.read_bytes()).hexdigest()
     print(f"staged {len(staged)} files in {STAGE}")
     print(f"wrote {zip_path} ({zip_path.stat().st_size} bytes)")
+    print(f"wrote {store_zip} (same bytes)")
     print(f"sha256 {digest}")
     return 0
 

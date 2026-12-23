@@ -13,7 +13,12 @@ type alias Piece = { node : JsValue; start : Int; stop : Int }
 
 type alias Surface = { text : String; pieces : List Piece }
 
-type alias Draft = { chunks : Chunk.Chunk String; pieces : Chunk.Chunk Piece; offset : Int; started : Bool }
+type alias Draft = {
+  chunks : Chunk.Chunk String
+  pieces : Chunk.Chunk Piece
+  offset : Int
+  started : Bool
+}
 
 empty_draft : Draft
 let empty_draft = { chunks = Chunk.empty; pieces = Chunk.empty; offset = 0; started = false }
@@ -23,7 +28,11 @@ let add_raw text draft =
   if String.length text == 0 then
     draft
   else
-    ({ ...draft; chunks = Chunk.append text draft.chunks; offset = draft.offset + String.length text })
+    ({
+      ...draft
+      chunks = Chunk.append text draft.chunks
+      offset = draft.offset + String.length text
+    })
 
 add_text_node : Draft -> JsValue -> Draft
 let add_text_node draft node =
@@ -32,7 +41,13 @@ let add_text_node draft node =
   if width == 0 then
     draft
   else
-    ({ ...draft; chunks = Chunk.append value draft.chunks; pieces = Chunk.append { node = node; start = draft.offset; stop = draft.offset + width } draft.pieces; offset = draft.offset + width })
+    ({
+      ...draft
+      chunks = Chunk.append value draft.chunks
+      pieces =
+        Chunk.append { node = node; start = draft.offset; stop = draft.offset + width } draft.pieces
+      offset = draft.offset + width
+    })
 
 text_nodes : JsValue -> List JsValue
 let rec text_nodes node =
@@ -48,10 +63,8 @@ descendant_elements : JsValue -> List JsValue
 let rec descendant_elements node =
   List.flat_map
     (fun child ->
-      if Browser.node_type child == 1 then
-        List.append [child] (descendant_elements child)
-      else
-        [])
+      if Browser.node_type child == 1 then List.append [child] (descendant_elements child) else []
+    )
     (Browser.node_children node)
 
 surface_of_draft : Draft -> Option Surface
@@ -72,10 +85,7 @@ let add_line draft line =
 
 surface_of_lines : List JsValue -> Option Surface
 let surface_of_lines lines =
-  if List.is_empty lines then
-    None
-  else
-    surface_of_draft (List.fold_left add_line empty_draft lines)
+  if List.is_empty lines then None else surface_of_draft (List.fold_left add_line empty_draft lines)
 
 surface_of_container : JsValue -> Option Surface
 let surface_of_container node =
@@ -93,8 +103,7 @@ let max_surface_chars = 300000
 keep_sized : Option Surface -> List Surface
 let keep_sized maybe_surface =
   match maybe_surface with
-  | Some surface ->
-    if String.length surface.text <= max_surface_chars then [surface] else []
+  | Some surface -> if String.length surface.text <= max_surface_chars then [surface] else []
   | None -> []
 
 // Markdown fenced code blocks rendered as <pre lang="flick">.
@@ -106,21 +115,20 @@ let plain_markdown pre =
 markdown_surfaces : Unit -> List Surface
 let markdown_surfaces () =
   Browser.query_all "pre[lang=\"flick\"]"
-    |> List.filter plain_markdown
-    |> List.flat_map (fun pre -> keep_sized (surface_of_container pre))
+  |> List.filter plain_markdown
+  |> List.flat_map (fun pre -> keep_sized (surface_of_container pre))
 
 // Blob view of a .fl file: React-rendered plain code lines.
 
 is_fl_blob_path : String -> Bool
-let is_fl_blob_path path =
-  String.ends_with ".fl" path && String.contains "/blob/" path
+let is_fl_blob_path path = String.ends_with ".fl" path && String.contains "/blob/" path
 
 blob_surfaces : String -> List Surface
 let blob_surfaces path =
   if is_fl_blob_path path then
     let lines =
       Browser.query_all ".react-file-line"
-        |> List.filter line_is_plain
+      |> List.filter line_is_plain
     keep_sized (surface_of_lines lines)
   else
     []
@@ -134,7 +142,9 @@ plain_cell : JsValue -> Option JsValue
 let plain_cell cell =
   let spans = Browser.query_all_in "span.blob-code-inner" cell
   let content = Option.with_default cell (List.head spans)
-  if List.all (fun child -> Browser.node_type child != 1 || Browser.tag_name child == "br") (Browser.node_children content) then
+  if List.all
+    (fun child -> Browser.node_type child != 1 || Browser.tag_name child == "br")
+    (Browser.node_children content) then
     Some content
   else
     None
@@ -153,22 +163,40 @@ let legacy_is_fl container =
   match Browser.attribute "data-file-type" container with
   | Some file_type -> file_type == ".fl"
   | None ->
-    (match Browser.attribute "data-tagsearch-path" container with
+    (
+      match Browser.attribute "data-tagsearch-path" container with
       | Some path -> String.ends_with ".fl" path
-      | None -> false)
+      | None -> false
+    )
 
 type alias LegacyEntry = { line : JsValue; hunk : String; side : Int }
 
-type alias DiffWalk = { current : Chunk.Chunk JsValue; previous : Int; hunk : String; runs : List (Chunk.Chunk JsValue) }
+type alias DiffWalk = {
+  current : Chunk.Chunk JsValue
+  previous : Int
+  hunk : String
+  runs : List (Chunk.Chunk JsValue)
+}
 
 walk_entry : DiffWalk -> LegacyEntry -> DiffWalk
 let walk_entry walk entry =
   let same_hunk = walk.hunk == entry.hunk
   let side_switch = entry.side != 0 && walk.previous != 0 && entry.side != walk.previous
   if Chunk.size walk.current > 0 && (not same_hunk || side_switch) then
-    ({ ...walk; current = Chunk.from_list [entry.line]; previous = entry.side; hunk = entry.hunk; runs = List.append walk.runs [walk.current] })
+    ({
+      ...walk
+      current = Chunk.from_list [entry.line]
+      previous = entry.side
+      hunk = entry.hunk
+      runs = List.append walk.runs [walk.current]
+    })
   else
-    ({ ...walk; current = Chunk.append entry.line walk.current; previous = (if entry.side != 0 then entry.side else walk.previous); hunk = entry.hunk })
+    ({
+      ...walk
+      current = Chunk.append entry.line walk.current
+      previous = (if entry.side != 0 then entry.side else walk.previous)
+      hunk = entry.hunk
+    })
 
 legacy_file_surfaces : JsValue -> List Surface
 let legacy_file_surfaces container =
@@ -178,8 +206,13 @@ let legacy_file_surfaces container =
       (fun cell ->
         match plain_cell cell with
         | Some line ->
-          Some { line = line; hunk = (Browser.closest_attr "tr" "data-hunk" cell |> Option.with_default ""); side = cell_side cell }
-        | None -> None)
+          Some {
+            line = line
+            hunk = (Browser.closest_attr "tr" "data-hunk" cell |> Option.with_default "")
+            side = cell_side cell
+          }
+        | None -> None
+      )
       cells
   if List.length entries != List.length cells || List.is_empty entries then
     []
@@ -187,44 +220,44 @@ let legacy_file_surfaces container =
     let start = { current = Chunk.empty; previous = 0; hunk = ""; runs = [] }
     let walk = List.fold_left walk_entry start entries
     let runs =
-      if Chunk.size walk.current > 0 then
-        List.append walk.runs [walk.current]
-      else
-        walk.runs
+      if Chunk.size walk.current > 0 then List.append walk.runs [walk.current] else walk.runs
     List.flat_map
       (fun run ->
         match surface_of_lines (Chunk.to_list run) with
         | Some surface -> keep_sized (Some surface)
-        | None -> [])
+        | None -> []
+      )
       runs
 
 legacy_diff_surfaces : Unit -> List Surface
 let legacy_diff_surfaces () =
   Browser.query_all ".file.js-file"
-    |> List.filter legacy_is_fl
-    |> List.flat_map legacy_file_surfaces
+  |> List.filter legacy_is_fl
+  |> List.flat_map legacy_file_surfaces
 
 clean_label : String -> String
 let clean_label label =
   String.trim label
-    |> String.replace_all "\u{200E}" ""
-    |> String.replace_all "\u{200F}" ""
+  |> String.replace_all "\u{200E}" ""
+  |> String.replace_all "\u{200F}" ""
 
 new_region_surfaces : JsValue -> List Surface
 let new_region_surfaces region =
   let label =
     match Browser.attribute "aria-labelledby" region with
     | Some id ->
-      (match Browser.by_id id with
+      (
+        match Browser.by_id id with
         | Some heading -> clean_label (Browser.text_content heading)
-        | None -> "")
+        | None -> ""
+      )
     | None -> ""
   if not (String.ends_with ".fl" label) then
     []
   else
     let lines =
       Browser.query_all_in ".diff-text-inner" region
-        |> List.filter (fun line -> not (Browser.has_class "color-fg-muted" line))
+      |> List.filter (fun line -> not (Browser.has_class "color-fg-muted" line))
     if List.is_empty lines || List.any (fun line -> not (line_is_plain line)) lines then
       []
     else
@@ -233,7 +266,7 @@ let new_region_surfaces region =
 new_diff_surfaces : Unit -> List Surface
 let new_diff_surfaces () =
   Browser.query_all "[role=\"region\"][aria-labelledby]"
-    |> List.flat_map new_region_surfaces
+  |> List.flat_map new_region_surfaces
 
 // Whole-page budget so a pathological page cannot stall the content script.
 type alias Budget = { total : Int; kept : Chunk.Chunk Surface }
@@ -260,4 +293,9 @@ let collect path =
     []
   else
     budget_surfaces
-      (List.concat [markdown_surfaces (), blob_surfaces path, legacy_diff_surfaces (), new_diff_surfaces ()])
+      (List.concat [
+        markdown_surfaces (),
+        blob_surfaces path,
+        legacy_diff_surfaces (),
+        new_diff_surfaces (),
+      ])

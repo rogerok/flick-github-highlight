@@ -189,6 +189,10 @@ def main() -> int:
             check(all(info.date_time == (2000, 1, 1, 0, 0, 0) for info in infos), "ZIP timestamps are not the fixed deterministic stamp")
         size = zip_path.stat().st_size
         check(size < 5 * 1024 * 1024, f"ZIP is unexpectedly large ({size} bytes)")
+        store_zip = ROOT / "store" / zip_path.name
+        check(store_zip.is_file(), f"store/{zip_path.name} is missing: run scripts/package.py")
+        if store_zip.is_file():
+            check(store_zip.read_bytes() == zip_path.read_bytes(), f"store/{zip_path.name} differs from dist/{zip_path.name}")
 
     # Secret scan over shipped and authored text files.
     scanned = [

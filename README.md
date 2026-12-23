@@ -89,9 +89,14 @@ the pinned esbuild dev dependency. The result is staged in `dist/extension/`
 root. `flick.lock` pins Flick dependencies; `pnpm-lock.yaml` pins the
 JavaScript toolchain.
 
-Icons: `python3 scripts/make-icons.mjs` (or
+Icons: `node scripts/make-icons.mjs` (or
 `CHROME_PATH=/path/to/chrome node scripts/make-icons.mjs`) rasterizes the
 official Flick icon into `extension/icons/` and `store/icon.png`.
+
+`scripts/package.py` also copies the deterministic ZIP to `store/` so the
+owner-ready upload and the build output stay identical. The Chrome Web Store
+listing text, permission justifications, manual submission steps, release
+notes and full verification record live in [`store/`](store/).
 
 ## Test
 

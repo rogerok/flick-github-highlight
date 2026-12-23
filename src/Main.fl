@@ -9,8 +9,7 @@ import Highlight
 import Surfaces
 
 refresh : Unit -> Unit
-let refresh () =
-  Highlight.apply (Surfaces.collect (Browser.pathname ()))
+let refresh () = Highlight.apply (Surfaces.collect (Browser.pathname ()))
 
 trigger : Unit -> Unit
 let trigger () = Browser.schedule_refresh 150 refresh

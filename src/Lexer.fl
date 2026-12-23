@@ -7,8 +7,8 @@ module Lexer exposing (Token, TokenKind(..), lex)
 import Chunk
 import Loop exposing (Step(..))
 
-type TokenKind
-  = Comment
+type TokenKind =
+  | Comment
   | DocComment
   | StringLit
   | CharLit
@@ -35,8 +35,11 @@ tok : Int -> Int -> TokenKind -> Token
 let tok start stop category = { start = start; stop = stop; category = category }
 
 shift_token : Int -> Token -> Token
-let shift_token offset token =
-  { start = token.start + offset; stop = token.stop + offset; category = token.category }
+let shift_token offset token = {
+  start = token.start + offset
+  stop = token.stop + offset
+  category = token.category
+}
 
 code : String -> Int -> Int
 let code src i =
@@ -54,8 +57,7 @@ is_digit_code : Int -> Bool
 let is_digit_code c = c >= 48 && c <= 57
 
 is_hex_code : Int -> Bool
-let is_hex_code c =
-  is_digit_code c || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)
+let is_hex_code c = is_digit_code c || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)
 
 is_ident_start : Int -> Bool
 let is_ident_start c = is_letter_lower c || c == 95
@@ -70,8 +72,7 @@ is_newline : Int -> Bool
 let is_newline c = c == 10 || c == 13
 
 starts : String -> Int -> String -> Bool
-let starts src i pattern =
-  String.slice i (i + String.length pattern) src == pattern
+let starts src i pattern = String.slice i (i + String.length pattern) src == pattern
 
 // Scanners for trivia and literals. Each returns the index just past it.
 
@@ -79,45 +80,36 @@ scan_ident_end : String -> Int -> Int
 let scan_ident_end src i =
   let n = String.length src
   let mut p = i
-  while p < n && is_ident_char (code src p) do
-    p = p + 1
+  while p < n && is_ident_char (code src p) do p = p + 1
   p
 
 line_end_from : String -> Int -> Int
 let line_end_from src i =
   let n = String.length src
   let mut p = i
-  while p < n && not (is_newline (code src p)) do
-    p = p + 1
+  while p < n && not (is_newline (code src p)) do p = p + 1
   p
 
 next_non_space_char : String -> Int -> Int
 let next_non_space_char src pos =
   let n = String.length src
   let mut p = pos
-  while p < n && (code src p == 32 || code src p == 9) do
-    p = p + 1
+  while p < n && (code src p == 32 || code src p == 9) do p = p + 1
   if p < n then code src p else -1
 
 prev_non_space_char : String -> Int -> Int
 let prev_non_space_char src start =
   let mut p = start - 1
-  while p >= 0 && (code src p == 32 || code src p == 9) do
-    p = p - 1
+  while p >= 0 && (code src p == 32 || code src p == 9) do p = p - 1
   if p >= 0 then code src p else -1
 
 prev_word_info : String -> Int -> Option (String, Int)
 let prev_word_info src start =
   let mut p = start - 1
-  while p >= 0 && (code src p == 32 || code src p == 9) do
-    p = p - 1
+  while p >= 0 && (code src p == 32 || code src p == 9) do p = p - 1
   let word_end = p + 1
-  while p >= 0 && is_ident_char (code src p) do
-    p = p - 1
-  if word_end > p + 1 then
-    Some (String.slice (p + 1) word_end src, p + 1)
-  else
-    None
+  while p >= 0 && is_ident_char (code src p) do p = p - 1
+  if word_end > p + 1 then Some (String.slice (p + 1) word_end src, p + 1) else None
 
 prev_word : String -> Int -> Option String
 let prev_word src start =
@@ -129,8 +121,7 @@ next_word : String -> Int -> Option String
 let next_word src pos =
   let n = String.length src
   let mut p = pos
-  while p < n && (code src p == 32 || code src p == 9) do
-    p = p + 1
+  while p < n && (code src p == 32 || code src p == 9) do p = p + 1
   if p < n && is_ident_char (code src p) then
     Some (String.slice p (scan_ident_end src p) src)
   else
@@ -141,8 +132,7 @@ let at_line_start src start =
   let mut p = start - 1
   let mut only_space = true
   while p >= 0 && not (is_newline (code src p)) do
-    if code src p != 32 && code src p != 9 then
-      only_space = false
+    if code src p != 32 && code src p != 9 then only_space = false
     p = p - 1
   only_space
 
@@ -169,11 +159,7 @@ hashes_at : String -> Int -> Int -> Bool
 let hashes_at src pos count =
   let mut k = 0
   let mut ok = true
-  while ok && k < count do
-    if code src (pos + k) != 35 then
-      ok = false
-    else
-      k = k + 1
+  while ok && k < count do if code src (pos + k) != 35 then ok = false else k = k + 1
   ok
 
 raw_hashes : String -> Int -> Option Int
@@ -183,8 +169,7 @@ let raw_hashes src i =
   else
     let n = String.length src
     let mut p = i + 1
-    while p < n && code src p == 35 do
-      p = p + 1
+    while p < n && code src p == 35 do p = p + 1
     if code src p == 34 then Some (p - i - 1) else None
 
 scan_raw : String -> Int -> Int -> Int
@@ -230,8 +215,7 @@ scan_digits : String -> Int -> Int -> Int
 let scan_digits src radix i =
   let n = String.length src
   let mut p = i
-  while p < n && (is_radix_digit radix (code src p) || code src p == 95) do
-    p = p + 1
+  while p < n && (is_radix_digit radix (code src p) || code src p == 95) do p = p + 1
   p
 
 literal_suffix : String -> Int -> Int
@@ -244,7 +228,13 @@ let literal_suffix src p =
   else if code src p == 102 || code src p == 105 || code src p == 117 then
     let three = String.slice p (p + 3) src
     let two = String.slice p (p + 2) src
-    if three == "f32" || three == "i64" || three == "i32" || three == "i16" || three == "u64" || three == "u32" || three == "u16" then
+    if three == "f32"
+      || three == "i64"
+      || three == "i32"
+      || three == "i16"
+      || three == "u64"
+      || three == "u32"
+      || three == "u16" then
       if is_ident_char (code src (p + 3)) then 0 else 3
     else if two == "i8" || two == "u8" then
       if is_ident_char (code src (p + 2)) then 0 else 2
@@ -266,13 +256,11 @@ let scan_number src i =
     p = scan_digits src 2 (i + 2)
   else
     p = scan_digits src 10 i
-    if code src p == 46 && is_digit_code (code src (p + 1)) then
-      p = scan_digits src 10 (p + 1)
+    if code src p == 46 && is_digit_code (code src (p + 1)) then p = scan_digits src 10 (p + 1)
     if code src p == 101 || code src p == 69 then
       let after_e = code src (p + 1)
       if after_e == 43 || after_e == 45 then
-        if is_digit_code (code src (p + 2)) then
-          p = scan_digits src 10 (p + 2)
+        if is_digit_code (code src (p + 2)) then p = scan_digits src 10 (p + 2)
       else if is_digit_code after_e then
         p = scan_digits src 10 (p + 1)
   p + literal_suffix src p
@@ -285,8 +273,7 @@ let scan_char_end src i =
     let c2 = code src (i + 2)
     if c2 == 117 && code src (i + 3) == 123 then
       let mut p = i + 4
-      while p < n && is_hex_code (code src p) do
-        p = p + 1
+      while p < n && is_hex_code (code src p) do p = p + 1
       if p > i + 4 && p < n && code src p == 125 && code src (p + 1) == 39 then
         Some (p + 2)
       else
@@ -297,10 +284,7 @@ let scan_char_end src i =
       None
   else if c1 >= 55296 && c1 <= 56319 then
     let c2 = code src (i + 2)
-    if c2 >= 56320 && c2 <= 57343 && code src (i + 3) == 39 then
-      Some (i + 4)
-    else
-      None
+    if c2 >= 56320 && c2 <= 57343 && code src (i + 3) == 39 then Some (i + 4) else None
   else if c1 >= 0 && c1 != 39 && c1 != 10 && c1 != 13 && code src (i + 2) == 39 then
     Some (i + 3)
   else
@@ -308,10 +292,7 @@ let scan_char_end src i =
 
 scan_label_or_one : String -> Int -> Int
 let scan_label_or_one src i =
-  if is_ident_start (code src (i + 1)) then
-    scan_ident_end src (i + 1)
-  else
-    i + 1
+  if is_ident_start (code src (i + 1)) then scan_ident_end src (i + 1) else i + 1
 
 rec {
   find_hole_end : String -> Int -> Int
@@ -344,10 +325,7 @@ rec {
         p = p + 1
       else if c == 125 then
         depth = depth - 1
-        if depth == 0 then
-          close = p
-        else
-          p = p + 1
+        if depth == 0 then close = p else p = p + 1
       else
         p = p + 1
     close
@@ -365,13 +343,11 @@ rec {
         let close = find_hole_end src (p + 2)
         if close < 0 then
           let stop = line_end_from src p
-          if stop > segment then
-            acc = Chunk.append (tok segment stop StringLit) acc
+          if stop > segment then acc = Chunk.append (tok segment stop StringLit) acc
           p = stop
           done = true
         else
-          if p > segment then
-            acc = Chunk.append (tok segment p StringLit) acc
+          if p > segment then acc = Chunk.append (tok segment p StringLit) acc
           acc = Chunk.append (tok p (p + 2) Punctuation) acc
           let inner = lex (String.slice (p + 2) close src)
           acc = Chunk.concat acc (Chunk.from_list (List.map (shift_token (p + 2)) inner))
@@ -382,17 +358,14 @@ rec {
         p = if p + 2 > n then n else p + 2
       else if c == 34 then
         p = p + 1
-        if p > segment then
-          acc = Chunk.append (tok segment p StringLit) acc
+        if p > segment then acc = Chunk.append (tok segment p StringLit) acc
         done = true
       else if is_newline c then
-        if p > segment then
-          acc = Chunk.append (tok segment p StringLit) acc
+        if p > segment then acc = Chunk.append (tok segment p StringLit) acc
         done = true
       else
         p = p + 1
-    if not done && p > segment then
-      acc = Chunk.append (tok segment p StringLit) acc
+    if not done && p > segment then acc = Chunk.append (tok segment p StringLit) acc
     { stop = p; tokens = Chunk.to_list acc }
 
   scan : String -> State -> Step State (List Token)
@@ -438,69 +411,67 @@ rec {
 // Contextual keywords. Reserved words are checked separately.
 
 reserved_words : List String
-let reserved_words =
-  [
-    "module",
-    "exposing",
-    "import",
-    "as",
-    "let",
-    "mut",
-    "rec",
-    "assert",
-    "fun",
-    "match",
-    "with",
-    "try",
-    "catch",
-    "if",
-    "then",
-    "else",
-    "task",
-    "await",
-    "lazy",
-    "scope",
-    "provide",
-    "ignore",
-    "todo",
-    "echo",
-    "type",
-    "opaque",
-    "where",
-    "kind",
-    "error",
-    "service",
-    "class",
-    "instance",
-    "deriving",
-    "foreign",
-    "from",
-    "forall",
-    "not",
-    "orelse",
-    "none",
-    "in",
-    "when",
-    "for",
-    "yield",
-    "do",
-    "break",
-    "continue",
-  ]
+let reserved_words = [
+  "module",
+  "exposing",
+  "import",
+  "as",
+  "let",
+  "mut",
+  "rec",
+  "assert",
+  "fun",
+  "match",
+  "with",
+  "try",
+  "catch",
+  "if",
+  "then",
+  "else",
+  "task",
+  "await",
+  "lazy",
+  "scope",
+  "provide",
+  "ignore",
+  "todo",
+  "echo",
+  "type",
+  "opaque",
+  "where",
+  "kind",
+  "error",
+  "service",
+  "class",
+  "instance",
+  "deriving",
+  "foreign",
+  "from",
+  "forall",
+  "not",
+  "orelse",
+  "none",
+  "in",
+  "when",
+  "for",
+  "yield",
+  "do",
+  "break",
+  "continue",
+]
 
 metadata_words : List String
-let metadata_words =
-  [
-    "arity",
-    "retention",
-    "nullable",
-    "optional",
-    "reviewed",
-    "owned",
-    "this",
-    "cancel",
-    "variadic",
-  ]
+let metadata_words = [
+  "arity",
+  "retention",
+  "nullable",
+  "optional",
+  "reviewed",
+  "owned",
+  "this",
+  "cancel",
+  "variadic",
+]
 
 block_words : List String
 let block_words = ["loop", "result", "defer", "errdefer", "sql", "codec", "cli"]
@@ -535,9 +506,11 @@ let contextual_keyword src start stop word =
     next_word src stop == Some "type"
   else if word == "effect" then
     prev == Some "foreign"
-      || (match next_word src stop with
-          | Some name -> is_letter_upper (code name 0)
-          | None -> false)
+      || (
+        match next_word src stop with
+        | Some name -> is_letter_upper (code name 0)
+        | None -> false
+      )
   else if word == "pure" || word == "blocked" then
     prev == Some "foreign"
   else if word == "inline" || word == "global" then
@@ -581,8 +554,7 @@ let digits_only s =
   let mut i = 0
   let mut ok = n > 0
   while ok && i < n do
-    if not (is_digit_code (code s i)) then
-      ok = false
+    if not (is_digit_code (code s i)) then ok = false
     i = i + 1
   ok
 
@@ -598,9 +570,7 @@ let is_placeholder_word word =
 
 is_member_site : String -> Int -> Bool
 let is_member_site src start =
-  start > 0
-    && code src (start - 1) == 46
-    && not (start > 1 && code src (start - 2) == 46)
+  start > 0 && code src (start - 1) == 46 && not (start > 1 && code src (start - 2) == 46)
 
 is_function_site : String -> Int -> Int -> Bool
 let is_function_site src start stop =
@@ -615,13 +585,17 @@ let is_function_site src start stop =
     match prev_word_info src start with
     | Some ("let", _) -> true
     | Some ("rec", rec_start) ->
-      (match prev_word_info src rec_start with
+      (
+        match prev_word_info src rec_start with
         | Some ("let", _) -> true
-        | _ -> false)
+        | _ -> false
+      )
     | Some ("assert", assert_start) ->
-      (match prev_word_info src assert_start with
+      (
+        match prev_word_info src assert_start with
         | Some ("let", _) -> true
-        | _ -> false)
+        | _ -> false
+      )
     | _ -> false
 
 // Main loop.
@@ -631,26 +605,25 @@ let advance state pos tokens =
   Continue { pos = pos; tokens = Chunk.concat state.tokens (Chunk.from_list tokens) }
 
 operator_symbols2 : List String
-let operator_symbols2 =
-  [
-    "..",
-    "->",
-    "<-",
-    "=>",
-    "==",
-    "!=",
-    "<=",
-    ">=",
-    "|>",
-    "<|",
-    ">>",
-    "<<",
-    "||",
-    "&&",
-    "++",
-    "!=",
-    "**",
-  ]
+let operator_symbols2 = [
+  "..",
+  "->",
+  "<-",
+  "=>",
+  "==",
+  "!=",
+  "<=",
+  ">=",
+  "|>",
+  "<|",
+  ">>",
+  "<<",
+  "||",
+  "&&",
+  "++",
+  "!=",
+  "**",
+]
 
 is_punctuation : Int -> Bool
 let is_punctuation c =
@@ -729,11 +702,7 @@ let slash_step src state i =
   let c1 = code src (i + 1)
   if c1 == 47 then
     let stop = scan_line src i
-    let category =
-      if code src (i + 2) == 47 && code src (i + 3) != 47 then
-        DocComment
-      else
-        Comment
+    let category = if code src (i + 2) == 47 && code src (i + 3) != 47 then DocComment else Comment
     advance state stop [tok i stop category]
   else if c1 == 42 then
     let stop = scan_block src i

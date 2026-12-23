@@ -31,7 +31,7 @@ let describe source =
   List.map
     (fun token -> kind_name token.category ++ "@" ++ show token.start ++ "-" ++ show token.stop)
     (lex source)
-    |> String.join " "
+  |> String.join " "
 
 suite "lexer" {
   test "module header offsets" {
