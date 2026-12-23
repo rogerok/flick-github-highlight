@@ -182,11 +182,18 @@ async function waitForNoHighlights(page, timeout = 8000) {
   return stats;
 }
 
-async function waitForStable(page, minTotal, timeout = 15000) {
-  const stats = await waitForHighlights(page, minTotal, timeout);
-  await page.waitForTimeout(350);
-  const again = await highlightStats(page);
-  return { stats: again, first: stats };
+async function waitForStable(page, minTotal, timeout = 20000) {
+  const started = Date.now();
+  let first = await waitForHighlights(page, minTotal, timeout);
+  while (Date.now() - started < timeout) {
+    await page.waitForTimeout(450);
+    const again = await highlightStats(page);
+    if (again.total >= minTotal && again.invalid === 0 && again.collapsed === 0 && again.nonText === 0) {
+      return { stats: again, first };
+    }
+    first = await waitForHighlights(page, minTotal, Math.max(1000, timeout - (Date.now() - started)));
+  }
+  return { stats: await highlightStats(page), first };
 }
 
 /** Scrolls down until Flick highlights show up (lazy-loaded diff chunks). */
@@ -602,7 +609,7 @@ async function main() {
       if (wrapper) wrapper.replaceWith(wrapper.cloneNode(true));
     });
     await page.waitForTimeout(900);
-    const afterReplace = await waitForHighlights(page, 100, 8000);
+    const afterReplace = (await waitForStable(page, 100, 8000)).stats;
     const afterSignature = await page.evaluate(() => Array.from(document.querySelectorAll('.react-file-line')).map((line) => line.outerHTML).join('\n'));
     check('rescan: highlights are rebuilt after code nodes are replaced', afterReplace.total === beforeTotal && afterReplace.invalid === 0 && afterReplace.collapsed === 0 && afterReplace.nonText === 0, `${afterReplace.total} vs ${beforeTotal}`);
     check('rescan: replacing the lines with an identical clone leaves DOM text/markup identical', beforeSignature === afterSignature, `before=${beforeSignature.length}, after=${afterSignature.length}`);
@@ -615,11 +622,11 @@ async function main() {
       document.body.appendChild(probe);
     });
     await page.waitForTimeout(650);
-    const afterProbe = await highlightStats(page);
+    const afterProbe = (await waitForStable(page, beforeTotal, 8000)).stats;
     check('rescan: unrelated DOM mutation keeps highlights valid and unduplicated', afterProbe.total === beforeTotal && afterProbe.invalid === 0 && afterProbe.collapsed === 0 && afterProbe.nonText === 0, JSON.stringify(afterProbe));
     await page.evaluate(() => document.getElementById('flick-rescan-probe')?.remove());
     await page.waitForTimeout(500);
-    const afterProbeRemoved = await highlightStats(page);
+    const afterProbeRemoved = (await waitForStable(page, beforeTotal, 8000)).stats;
     check('rescan: removing the probe keeps highlights valid', afterProbeRemoved.total === beforeTotal && afterProbeRemoved.invalid === 0, JSON.stringify(afterProbeRemoved));
 
     // --- Markdown fenced block on the README ---

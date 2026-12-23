@@ -89,7 +89,10 @@ Result of the final run: **77/77 checks passed** (`exit 0`), report written to
 packaged `dist/extension` on live github.com pages and writes the five store
 screenshots. The verified source was commit `2da7d598df391f6ce707a45b4c3dce6956801c9d`;
 a later `flick fmt` commit changed only formatting and produced a
-byte-identical ZIP (same SHA-256 above).
+byte-identical ZIP (same SHA-256 above). After the test was hardened to wait
+for two consecutive valid highlight snapshots (so a late React DOM replacement
+is never mistaken for a failed scan), the tagged state was re-run and again
+passed **77/77** with the same ZIP SHA-256.
 
 ### Surfaces and live pages
 
