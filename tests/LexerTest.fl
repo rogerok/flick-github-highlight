@@ -1,0 +1,200 @@
+module LexerTest
+
+import Lexer exposing (TokenKind(..), lex)
+import Test exposing (expect, to)
+
+kind_name : TokenKind -> String
+let kind_name category =
+  match category with
+  | Comment -> "comment"
+  | DocComment -> "doc"
+  | StringLit -> "string"
+  | CharLit -> "char"
+  | NumberLit -> "number"
+  | BoolLit -> "bool"
+  | Keyword -> "keyword"
+  | TypeName -> "type"
+  | FunctionName -> "function"
+  | ValueName -> "value"
+  | MemberName -> "member"
+  | LabelName -> "label"
+  | Placeholder -> "placeholder"
+  | Operator -> "operator"
+  | Punctuation -> "punct"
+  | Attribute -> "attribute"
+
+kinds : String -> List String
+let kinds source = List.map (fun token -> kind_name token.category) (lex source)
+
+describe : String -> String
+let describe source =
+  List.map
+    (fun token -> kind_name token.category ++ "@" ++ show token.start ++ "-" ++ show token.stop)
+    (lex source)
+    |> String.join " "
+
+suite "lexer" {
+  test "module header offsets" {
+    expect (describe "module App.Main exposing (main)")
+      |> to.equal "keyword@0-6 type@7-10 punct@10-11 type@11-15 keyword@16-24 punct@25-26 value@26-30 punct@30-31"
+  }
+
+  test "let bindings, values and qualified names" {
+    expect (kinds "let add a b = a + b")
+      |> to.equal ["keyword", "function", "value", "value", "operator", "value", "operator", "value"]
+    expect (describe "Foo.bar (baz (1))")
+      |> to.equal "type@0-3 punct@3-4 member@4-7 punct@8-9 function@9-12 punct@13-14 number@14-15 punct@15-16 punct@16-17"
+  }
+
+  test "boolean literals and reserved keywords" {
+    expect (kinds "true false") |> to.equal ["bool", "bool"]
+    expect (describe "if a then b else c")
+      |> to.equal "keyword@0-2 value@3-4 keyword@5-9 value@10-11 keyword@12-16 value@17-18"
+    expect (kinds "match x with | Some y -> y | None -> 0")
+      |> to.equal ["keyword", "value", "keyword", "operator", "type", "value", "operator", "value", "operator", "type", "operator", "number"]
+  }
+
+  test "capitalized names, constructors and field access" {
+    expect (kinds "type Shape = Circle Float | Empty")
+      |> to.equal ["keyword", "type", "operator", "type", "type", "operator", "type"]
+    expect (kinds "user.name")
+      |> to.equal ["value", "punct", "member"]
+    expect (kinds "List.map .name users")
+      |> to.equal ["type", "punct", "member", "punct", "member", "value"]
+    expect (kinds "r.other")
+      |> to.equal ["value", "punct", "member"]
+  }
+
+  test "contextual keywords" {
+    expect (kinds "loop { break 42 }")
+      |> to.equal ["keyword", "punct", "keyword", "number", "punct"]
+    expect (kinds "let loop = 1")
+      |> to.equal ["keyword", "function", "operator", "number"]
+    expect (kinds "result { ok }")
+      |> to.equal ["keyword", "punct", "value", "punct"]
+    expect (kinds "type alias Point = { x : Int }")
+      |> to.equal ["keyword", "keyword", "type", "operator", "punct", "value", "punct", "type", "punct"]
+    expect (kinds "private module Foo exposing (bar)")
+      |> to.equal ["keyword", "keyword", "type", "keyword", "punct", "value", "punct"]
+    expect (kinds "while i < n do i = i + 1")
+      |> to.equal ["keyword", "value", "operator", "value", "keyword", "value", "operator", "value", "operator", "number"]
+    expect (kinds "x <- a and y <- b")
+      |> to.equal ["value", "operator", "value", "keyword", "value", "operator", "value"]
+    expect (kinds "unboxed type Id = Id Int")
+      |> to.equal ["keyword", "keyword", "type", "operator", "type", "type"]
+  }
+
+  test "foreign declarations and metadata" {
+    expect (kinds "foreign pure f from inline \"x\"")
+      |> to.equal ["keyword", "keyword", "function", "keyword", "keyword", "string"]
+    expect (kinds "foreign module inline \"x\"")
+      |> to.equal ["keyword", "keyword", "keyword", "string"]
+    expect (kinds "foreign f from global \"x\"")
+      |> to.equal ["keyword", "function", "keyword", "keyword", "string"]
+    expect (kinds "foreign pure f from inline \"x\"\n  arity 1\n  retention call")
+      |> to.equal ["keyword", "keyword", "function", "keyword", "keyword", "string", "keyword", "number", "keyword", "value"]
+  }
+
+  test "test DSL and proof contextual words" {
+    expect (kinds "suite \"s\" {\n  before_all { x }\n  test \"t\" {}\n}")
+      |> to.equal ["keyword", "string", "punct", "keyword", "punct", "value", "punct", "keyword", "string", "punct", "punct", "punct"]
+    expect (kinds "fixture db = db")
+      |> to.equal ["keyword", "value", "operator", "value"]
+    expect (kinds "proof same where same_type a a = refl")
+      |> to.equal ["keyword", "value", "keyword", "value", "value", "value", "operator", "value"]
+    expect (kinds "let f x where require (x > 0) = x")
+      |> to.equal ["keyword", "function", "value", "keyword", "keyword", "punct", "value", "operator", "number", "punct", "operator", "value"]
+  }
+
+  test "comments: line, doc, and nested block" {
+    expect (describe "/// doc\n// line\n//// four\n/* a /* nested */ b */ let")
+      |> to.equal "doc@0-7 comment@8-15 comment@16-25 comment@26-48 keyword@49-52"
+    expect (describe "/* never")
+      |> to.equal "comment@0-8"
+    expect (kinds "\"// not a comment\" /* x */ 1")
+      |> to.equal ["string", "comment", "number"]
+  }
+
+  test "strings and escapes" {
+    expect (describe "\"hi\"") |> to.equal "string@0-4"
+    expect (describe "\"a\\\"b\"") |> to.equal "string@0-6"
+    expect (describe "\"abc") |> to.equal "string@0-4"
+    expect (describe "\"\"\"\nhello\n\"\"\" ++ x")
+      |> to.equal "string@0-13 operator@14-16 value@17-18"
+  }
+
+  test "raw strings" {
+    expect (describe "r\"C:\\temp\"") |> to.equal "string@0-10"
+    expect (describe "r#\"say \"hi\"\"#") |> to.equal "string@0-13"
+    expect (describe "r\"a\nb\"") |> to.equal "string@0-6"
+  }
+
+  test "interpolation holes lex embedded code" {
+    expect (describe "\"x = \\{a + 1}\"")
+      |> to.equal "string@0-5 punct@5-7 value@7-8 operator@9-10 number@11-12 punct@12-13 string@13-14"
+    expect (kinds "\"\\{ \"}\" ++ \"x\" }\"")
+      |> to.equal ["string", "punct", "string", "operator", "string", "punct", "string"]
+    expect (kinds "\"\\{ f { x = 1 } }\"")
+      |> to.equal ["string", "punct", "value", "punct", "value", "operator", "number", "punct", "punct", "string"]
+    expect (kinds "\"a \\{ '}' } b\"")
+      |> to.equal ["string", "punct", "char", "punct", "string"]
+  }
+
+  test "char literals versus labels" {
+    expect (kinds "'a'") |> to.equal ["char"]
+    expect (kinds "'\\n'") |> to.equal ["char"]
+    expect (kinds "'\\u{1F98C}'") |> to.equal ["char"]
+    expect (kinds "'🦌'") |> to.equal ["char"]
+    expect (describe "'a' 'b'") |> to.equal "char@0-3 char@4-7"
+    expect (kinds "'outer") |> to.equal ["label"]
+    expect (kinds "break 'outer") |> to.equal ["keyword", "label"]
+    expect (kinds "'a: loop { break 'a }")
+      |> to.equal ["label", "punct", "keyword", "punct", "keyword", "label", "punct"]
+  }
+
+  test "numeric literals" {
+    expect (kinds "0 42 1.5 1e3 1.5e-3 0x1F 0o17 0b1010 1_000 0xFF_FF 10n 1.0f32")
+      |> to.equal (List.repeat 12 "number")
+    expect (describe "1_000 + 0xFF") |> to.equal "number@0-5 operator@6-7 number@8-12"
+    expect (kinds "5.foo") |> to.equal ["number", "punct", "member"]
+    expect (kinds "1..5") |> to.equal ["number", "operator", "number"]
+  }
+
+  test "operators and punctuation" {
+    expect (kinds "(a) [b] {c}, ; : .")
+      |> to.equal ["punct", "value", "punct", "punct", "value", "punct", "punct", "value", "punct", "punct", "punct", "punct", "punct"]
+    expect (kinds "|> <| -> <- => >> << || && == != <= >= ++ ** .. ... ..<")
+      |> to.equal (List.repeat 18 "operator")
+    expect (kinds "a | b ? c ^ d + e - f * g / h % i !")
+      |> to.equal ["value", "operator", "value", "operator", "value", "operator", "value", "operator", "value", "operator", "value", "operator", "value", "operator", "value", "operator", "value", "operator"]
+  }
+
+  test "attributes" {
+    expect (kinds "@native global") |> to.equal ["attribute", "keyword"]
+    expect (kinds "@inline always") |> to.equal ["attribute", "value"]
+    expect (kinds "@label gauge") |> to.equal ["attribute", "value"]
+    expect (kinds "@foo.bar \"x\"") |> to.equal ["attribute", "string"]
+  }
+
+  test "placeholders and wildcard" {
+    expect (kinds "_ _1 _12 _0 _01 _1_value _256")
+      |> to.equal ["placeholder", "placeholder", "placeholder", "value", "value", "value", "placeholder"]
+    expect (kinds "List.filter (fun _ -> _1) _2 x")
+      |> to.equal ["type", "punct", "member", "punct", "keyword", "placeholder", "operator", "placeholder", "punct", "placeholder", "value"]
+  }
+
+  test "CRLF offsets" {
+    expect (describe "let x = 1\r\n// c\r\nx")
+      |> to.equal "keyword@0-3 function@4-5 operator@6-7 number@8-9 comment@11-15 value@17-18"
+  }
+
+  test "non-BMP text counts UTF-16 units" {
+    expect (describe "\"a🦌b\"") |> to.equal "string@0-6"
+    expect (kinds "'🦌' 1") |> to.equal ["char", "number"]
+  }
+
+  test "unterminated interpolation does not swallow the next line" {
+    expect (kinds "\"x = \\{a\nlet y = 1")
+      |> to.equal ["string", "keyword", "function", "operator", "number"]
+  }
+}

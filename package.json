@@ -1,0 +1,24 @@
+{
+  "dependencies": {
+    "@flick-lang/runtime": "0.4.0"
+  },
+  "flick": {
+    "compiler": "0.4.0"
+  },
+  "name": "flick-github-highlight",
+  "packageManager": "pnpm@12.16.1",
+  "private": true,
+  "type": "module",
+  "version": "0.1.0",
+  "devDependencies": {
+    "esbuild": "0.25.12",
+    "playwright-core": "1.66.1"
+  },
+  "scripts": {
+    "build": "python3 scripts/package.py",
+    "check": "python3 scripts/check.py",
+    "test": "flick test",
+    "test:live": "node tests/live.mjs",
+    "icons": "node scripts/make-icons.mjs"
+  }
+}

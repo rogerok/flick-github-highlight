@@ -1,0 +1,23 @@
+/// Content-script entry point: scan the current GitHub page, highlight every
+/// plain-text Flick surface, and rescan (debounced) whenever the DOM or the
+/// SPA route changes. Rescanning recomputes ranges from the live DOM, so
+/// React re-renders and navigation drop stale ranges automatically.
+module Main exposing (main)
+
+import Browser
+import Highlight
+import Surfaces
+
+refresh : Unit -> Unit
+let refresh () =
+  Highlight.apply (Surfaces.collect (Browser.pathname ()))
+
+trigger : Unit -> Unit
+let trigger () = Browser.schedule_refresh 150 refresh
+
+@export "main"
+main : Unit -> Unit
+let main () =
+  if Browser.highlight_supported () then
+    Browser.observe trigger
+    refresh ()

@@ -1,0 +1,188 @@
+# Flick Syntax for GitHub
+
+Syntax highlighting for the [Flick](https://flick-lang.dev/) programming
+language on `github.com`. The extension is written in Flick 0.4.0 and colors
+the Flick code GitHub shows as plain text using the browser's CSS Custom
+Highlight API — without rewriting, wrapping or replacing GitHub's DOM.
+
+![Flick Syntax for GitHub on a .fl file in light theme](store/screenshots/blob-light.png)
+
+## What it highlights
+
+- **`.fl` files** in GitHub's blob (file) view.
+- **`.fl` lines in diffs** on pull request *Files changed*, commit and compare
+  pages.
+- **Markdown fenced code blocks tagged `flick`** in READMEs, issues, pull
+  request descriptions and comments, which GitHub renders as
+  `<pre lang="flick">`.
+
+Colors come from GitHub's own syntax palette
+(`--color-prettylights-syntax-*`), so highlighting follows GitHub's light,
+dark, dimmed and high-contrast themes. The extension only colors text GitHub
+left plain: blocks that already contain syntax markup and files other than
+`.fl` are skipped.
+
+## Install
+
+The extension is not yet published on the Chrome Web Store; version 0.1.0 is
+prepared for the owner's manual submission. Until it is listed, load the
+unpacked extension:
+
+1. Download the latest release ZIP from
+   <https://github.com/rogerok/flick-github-highlight/releases> (or build it
+   yourself, see [Build](#build)).
+2. Unzip it; the folder must contain `manifest.json` at its root.
+3. Open `chrome://extensions`, enable **Developer mode**, click **Load
+   unpacked** and select the unzipped folder (or `dist/extension` after a
+   local build).
+4. Open any `.fl` file, `.fl` diff, or a Markdown `flick` block on
+   `https://github.com` and reload the page if it was already open.
+
+Requires a Chromium-based browser with the CSS Custom Highlight API
+(Chrome 105+; the package targets Chrome 111+). Chrome's branded builds ignore
+`--load-extension`; use Developer mode or Chrome for Testing for automated
+tests.
+
+## Usage
+
+There is no UI, popup, options page or keyboard shortcut in v0.1.0. Once
+installed, highlights appear automatically on supported GitHub surfaces and
+update as GitHub's single-page navigation and lazy-loaded diff chunks render
+new content. Toggling GitHub's theme changes the colors automatically.
+
+To stop it, disable or remove the extension in `chrome://extensions`.
+
+For example, a fenced block like this in any README, issue or pull request on
+GitHub is highlighted:
+
+```flick
+module Greeting exposing (main)
+
+import Host
+
+/// Greets the reader.
+greet : String -> String
+let greet name = "Hello, \{name}!"
+
+main : Unit ->{Host.Console} Unit
+let main () = Host.Console.stdout_line (greet "Flick")
+```
+
+## Build
+
+Prerequisites: Flick CLI 0.4.0 on `PATH`, Node.js 24, pnpm 12, Python 3.
+
+```sh
+pnpm install --frozen-lockfile   # pinned runtime, esbuild and test tools
+flick install --locked           # pinned std and js packages
+flick test                       # lexer unit tests
+python3 scripts/package.py       # release build + dist/extension + store ZIP
+python3 scripts/check.py         # manifest, package, bundle and hygiene checks
+```
+
+`scripts/package.py` runs the official Flick 0.4.0 JS backend
+(`flick build --profile release`), producing ES modules in `dist/`, then
+bundles them with the pinned `@flick-lang/runtime` into one browser IIFE with
+the pinned esbuild dev dependency. The result is staged in `dist/extension/`
+(ready for **Load unpacked**) and zipped deterministically to
+`dist/flick-github-highlight-0.1.0.zip` with `manifest.json` at the archive
+root. `flick.lock` pins Flick dependencies; `pnpm-lock.yaml` pins the
+JavaScript toolchain.
+
+Icons: `python3 scripts/make-icons.mjs` (or
+`CHROME_PATH=/path/to/chrome node scripts/make-icons.mjs`) rasterizes the
+official Flick icon into `extension/icons/` and `store/icon.png`.
+
+## Test
+
+```sh
+flick test                         # 19 lexer tests
+python3 scripts/check.py           # package / static checks
+CHROME_PATH=/path/to/chrome-for-testing/chrome xvfb-run -a -s '-screen 0 1600x1000x24' \
+  node tests/live.mjs              # real-Chrome end-to-end verification
+```
+
+`tests/live.mjs` loads `dist/extension` into Chrome for Testing, visits live
+GitHub `.fl` blob, Markdown, PR, commit and compare pages, and verifies
+visible paint (pixel colors against GitHub's palette), DOM unchanged, no
+console errors, no extension network requests, theme switching, SPA
+navigation and rescan after mutations. It also writes the store screenshots.
+The latest measured evidence is recorded in
+[`store/verification.md`](store/verification.md).
+
+## Architecture
+
+All extension logic is written in Flick 0.4.0 (`.fl`); JavaScript is limited
+to inline-FFI bindings for primitive browser APIs and a two-line bootstrap.
+
+| File | Role |
+| - | - |
+| `src/Lexer.fl` | Original lexical scanner (no third-party highlighting engine): comments (line, doc, nested block), strings (normal, raw, triple, escapes, `\{...}` interpolation holes), char literals vs loop labels, decimal/float/hex/oct/bin/bigint/underscored numbers, reserved and contextual keywords, capitalized names, function/member/value classification, operators, punctuation, attributes, placeholders. A single pass over UTF-16 code units, stack-safe through a trampoline. |
+| `src/Browser.fl` | Thin inline-FFI primitives: `querySelectorAll`, node traversal, `Range`, `CSS.highlights`, timer and `MutationObserver`/SPA event wiring. Nothing here reads network or storage. |
+| `src/Surfaces.fl` | Finds the three surfaces, joins rendered lines with mapped synthetic newlines, groups diff lines per hunk/side, skips already-highlighted or non-`.fl` content, caps huge inputs. |
+| `src/Highlight.fl` | Maps tokens linearly to UTF-16 `Range` boundaries and registers 12 namespaced `Highlight` objects. |
+| `src/Main.fl` | Entry point: first scan, debounced rescan on DOM/SPA changes. |
+| `extension/highlight.css` | `::highlight(...)` paints using GitHub's syntax palette variables. |
+| `extension/start.js` | Minimal bootstrap that calls the compiled `main` once. |
+| `extension/manifest.json` | MV3 manifest: content script only on `https://github.com/*`, no permissions, no background, no UI. |
+
+At runtime the content script keeps no DOM references between scans: every
+rescan recomputes surfaces and ranges from the live DOM, so React re-renders,
+lazy-loaded diff chunks and SPA navigation never leave stale highlights. It
+only deletes its own `flick-gh-*` entries from `CSS.highlights`.
+
+## Limitations
+
+- **Lexical, not semantic.** Highlighting is token-based; it is not a parser
+  and has no type information. Some contextual keywords are recognized only in
+  common positions (for example `loop {`, `private module`, test DSL heads,
+  foreign metadata lines).
+- **Diffs are fragments.** Each hunk is lexed from the rendered lines, split
+  between the old and new side where additions and deletions meet. Multi-line
+  constructs that span such a split (or omitted hunk lines) may highlight
+  differently from the full file.
+- **Large inputs are bounded.** A single surface over 300,000 UTF-16 code
+  units is skipped, and a page is capped at 600,000 units. Very large
+  virtualized blob views only include the rendered lines.
+- **Scope.** Only `.fl` files and fences tagged exactly `flick`; `.flick`,
+  `.fln`, GitHub Enterprise hosts, raw.githubusercontent.com and GitHub search
+  pages are excluded. Markdown blocks that GitHub has already turned into
+  syntax-marked DOM are left untouched.
+- **GitHub DOM dependency.** GitHub changes its code-view markup from time to
+  time; the selectors cover the legacy diff DOM and the current React diff DOM
+  as observed in December 2026. A GitHub redesign may require a selector
+  update.
+- **No user interface in v0.1.0.** No popup, options, palette choice, storage
+  or background worker.
+- **Color coverage.** Only token classes with a CSS rule are painted;
+  punctuation and whitespace stay GitHub's default color.
+
+## Privacy
+
+No data collection, no network requests, no storage, no analytics. The
+extension reads only Flick code already rendered on the GitHub page and
+computes highlights locally. See [PRIVACY.md](PRIVACY.md).
+
+## Permissions
+
+The manifest declares no `permissions` or `host_permissions`. The single
+content script matches `https://github.com/*`, which Chrome shows as permission
+to read and change data on github.com. The script reads displayed code and
+registers CSS highlights; it does not modify site data or page DOM.
+
+## Roadmap
+
+- **v0.1.1 (planned, not in this release):** additional syntax palettes and a
+  small popup for choosing the palette, stored locally.
+
+## Credits and license
+
+- The extension is an independent project, not affiliated with GitHub, Inc.
+  or the Flick language maintainers.
+- Icons are derived from the official Flick icon (MIT, Copyright (c) 2026
+  bondiano) from
+  <https://github.com/bondiano/flick-lang/tree/main/editors/vscode/icons>;
+  see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) and
+  [`assets/LICENSE`](assets/LICENSE).
+- The compiled bundle embeds Flick's generated runtime (MIT).
+- Project code is released under the [MIT License](LICENSE).

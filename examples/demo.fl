@@ -1,0 +1,61 @@
+/// A short tour of Flick 0.4.0 syntax, shown as plain text on GitHub and
+/// colored locally by Flick Syntax for GitHub.
+module Examples.Demo exposing (main)
+
+import Host
+import List
+import String
+
+type alias Point = { x : Float; y : Float }
+
+type Shape
+  = Circle Point Float
+  | Rect Point Float Float
+  | Empty
+
+describe : Shape -> String
+let describe shape =
+  match shape with
+  | Circle center radius -> "circle at \{show center.x}, \{show center.y} with radius \{show radius}"
+  | Rect origin width height -> "rect \{show width} x \{show height} at \{show origin.x}"
+  | Empty -> "empty"
+
+unit_square : Shape
+let unit_square = Rect { x = 0.0; y = 0.0 } 1.0 1.0
+
+/// A multi-line string (triple quotes) may span lines.
+banner : String
+let banner = """
+  Flick Syntax for GitHub
+  colors .fl files and ```flick fences on github.com
+  """
+
+// A block comment can span lines and nest:
+/* Outer comment
+   /* nested block comment */
+   still inside the outer comment. */
+
+areas : List Shape -> List Float
+let areas shapes =
+  List.map
+    (fun shape ->
+      match shape with
+      | Circle _ radius -> 3.14159 * radius * radius
+      | Rect _ width height -> width * height
+      | Empty -> 0.0)
+    shapes
+
+repeat_banner : Int -> String
+let repeat_banner count =
+  let mut parts = []
+  let mut remaining = count
+  while remaining > 0 do
+    parts = List.append parts [banner]
+    remaining = remaining - 1
+  String.join "-- " parts
+
+main : Unit ->{Host.Console} Unit
+let main () =
+  Host.Console.stdout_line (describe unit_square)
+  Host.Console.stdout_line (show (areas [unit_square]))
+  Host.Console.stdout_line (repeat_banner 2)

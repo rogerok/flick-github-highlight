@@ -1,0 +1,113 @@
+/// Primitive browser bindings for the content script. Every function here is
+/// a thin inline-FFI adapter around one DOM, CSS or timer API: selecting
+/// surfaces, walking text nodes, building ranges and registering highlights
+/// stay in Flick.
+module Browser exposing (..)
+
+// Elements, text nodes, ranges and highlights travel as opaque `JsValue`.
+// Nothing here rewrites page DOM; the only writes are `CSS.highlights` entries.
+
+query_all : String -> List JsValue
+foreign pure query_all from inline "selector => Array.from(document.querySelectorAll(selector))"
+
+query_all_in : String -> JsValue -> List JsValue
+foreign pure query_all_in from inline "(selector, root) => Array.from(root.querySelectorAll(selector))"
+
+by_id : String -> Option JsValue
+foreign pure by_id from inline "id => document.getElementById(id)"
+  nullable
+
+pathname : Unit -> String
+foreign pure pathname from inline "() => location.pathname"
+
+node_type : JsValue -> Int
+foreign pure node_type from inline "node => (node ? node.nodeType : 0)"
+
+node_children : JsValue -> List JsValue
+foreign pure node_children from inline "node => Array.from(node.childNodes)"
+
+node_value : JsValue -> String
+foreign pure node_value from inline "node => (node && node.nodeType === 3 ? node.nodeValue || '' : '')"
+
+text_content : JsValue -> String
+foreign pure text_content from inline "node => (node && node.textContent) || ''"
+
+parent : JsValue -> Option JsValue
+foreign pure parent from inline "node => node.parentElement || node.parentNode"
+  nullable
+
+closest : String -> JsValue -> Option JsValue
+foreign pure closest from inline "(selector, node) => (node && node.closest ? node.closest(selector) : null)"
+  nullable
+
+closest_attr : String -> String -> JsValue -> Option String
+foreign pure closest_attr from inline """
+  (selector, name, node) => {
+    const el = node && node.closest ? node.closest(selector) : null;
+    return el ? el.getAttribute(name) : null;
+  }
+  """
+  nullable
+
+attribute : String -> JsValue -> Option String
+foreign pure attribute from inline "(name, node) => (node && node.getAttribute ? node.getAttribute(name) : null)"
+  nullable
+
+tag_name : JsValue -> String
+foreign pure tag_name from inline "node => (node && node.tagName ? node.tagName.toLowerCase() : '')"
+
+class_name : JsValue -> String
+foreign pure class_name from inline "node => (node && typeof node.className === 'string' ? node.className : '')"
+
+has_class : String -> JsValue -> Bool
+foreign pure has_class from inline "(name, node) => !!(node && node.classList && node.classList.contains(name))"
+
+// Ranges and the CSS Custom Highlight API.
+
+make_range : JsValue -> Int -> JsValue -> Int -> JsValue
+foreign pure make_range from inline """
+  (startNode, startOffset, endNode, endOffset) => {
+    const range = document.createRange();
+    range.setStart(startNode, startOffset);
+    range.setEnd(endNode, endOffset);
+    return range;
+  }
+  """
+
+highlight_supported : Unit -> Bool
+foreign pure highlight_supported from inline """
+  () => !!(window.CSS && CSS.highlights && CSS.highlights instanceof HighlightRegistry && typeof Highlight === 'function')
+  """
+
+highlight_set : String -> List JsValue -> Unit
+foreign pure highlight_set from inline """
+  (name, ranges) => {
+    const highlight = new Highlight();
+    for (const range of ranges) highlight.add(range);
+    CSS.highlights.set(name, highlight);
+  }
+  """
+
+highlight_delete : String -> Unit
+foreign pure highlight_delete from inline "(name) => { CSS.highlights.delete(name); }"
+
+// Scheduling and change observation.
+
+schedule_refresh : Int -> (Unit -> Unit) -> Unit
+foreign pure schedule_refresh from inline """
+  (millis, action) => {
+    clearTimeout(window.__flickGitHubHighlightTimer);
+    window.__flickGitHubHighlightTimer = setTimeout(() => action(), millis);
+  }
+  """
+
+observe : (Unit -> Unit) -> Unit
+foreign pure observe from inline """
+  (notify) => {
+    const observer = new MutationObserver(() => notify());
+    observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+    for (const event of ['popstate', 'hashchange', 'turbo:load', 'turbo:render', 'pjax:end']) {
+      window.addEventListener(event, () => notify());
+    }
+  }
+  """

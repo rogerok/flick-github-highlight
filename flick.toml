@@ -1,0 +1,35 @@
+schema-version = 1
+
+[project]
+kind = "lib"
+source-dir = "src"
+test-dir = "tests"
+
+[dependencies]
+std = "0.4.0"
+js = "0.4.0"
+
+[build]
+out-dir = "dist"
+profile = "release"
+target = "js"
+
+[target.js]
+kind = "library"
+format = "esm"
+
+[tools]
+"flick/js" = ["pnpm"]
+
+[scripts]
+fix = "flick fmt"
+lint = ["flick fmt --check", "flick check --warnings-as-errors"]
+test = "flick test"
+ci = ["@lint", "@test"]
+
+[lint]
+short-functions = "off"
+max-function-lines = 1000
+max-nesting = 20
+max-complexity = 100
+max-params = 10

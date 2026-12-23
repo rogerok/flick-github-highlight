@@ -1,0 +1,19 @@
+/*
+ * Flick Syntax for GitHub — CSS Custom Highlight paints.
+ * Colors come from GitHub's Primersyntax palette (--color-prettylights-syntax-*),
+ * so they follow the user's light, dark, dimmed and high-contrast themes.
+ * The literal after each comma is only a light-theme fallback if GitHub
+ * renames a variable.
+ */
+::highlight(flick-gh-comment) { color: var(--color-prettylights-syntax-comment, #59636e) !important; }
+::highlight(flick-gh-string) { color: var(--color-prettylights-syntax-string, #0a3069) !important; }
+::highlight(flick-gh-constant) { color: var(--color-prettylights-syntax-constant, #0550ae) !important; }
+::highlight(flick-gh-keyword) { color: var(--color-prettylights-syntax-keyword, #cf222e) !important; }
+::highlight(flick-gh-operator) { color: var(--color-prettylights-syntax-keyword, #cf222e) !important; }
+::highlight(flick-gh-type) { color: var(--color-prettylights-syntax-entity, #6639ba) !important; }
+::highlight(flick-gh-function) { color: var(--color-prettylights-syntax-entity, #6639ba) !important; }
+::highlight(flick-gh-variable) { color: var(--color-prettylights-syntax-variable, #953800) !important; }
+::highlight(flick-gh-member) { color: var(--color-prettylights-syntax-constant, #0550ae) !important; }
+::highlight(flick-gh-label) { color: var(--color-prettylights-syntax-variable, #953800) !important; }
+::highlight(flick-gh-placeholder) { color: var(--color-prettylights-syntax-storage-modifier-import, #1f2328) !important; }
+::highlight(flick-gh-attribute) { color: var(--color-prettylights-syntax-entity-tag, #116329) !important; }
