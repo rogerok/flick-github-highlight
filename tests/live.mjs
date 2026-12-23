@@ -404,22 +404,28 @@ async function main() {
     // --- Extension identity and load health (chrome://extensions) ---
     const extensionPage = await context.newPage();
     await extensionPage.goto('chrome://extensions', { waitUntil: 'domcontentloaded' });
-    await extensionPage.waitForTimeout(1200);
-    const extensionInfo = await extensionPage.evaluate(() => {
-      const manager = document.querySelector('extensions-manager');
-      const items = manager?.shadowRoot?.querySelector('extensions-item-list')?.shadowRoot?.querySelectorAll('extensions-item') || [];
-      return [...items].map((item) => {
-        const shadow = item.shadowRoot;
-        const errorButton = shadow?.querySelector('#errors');
-        const errorCount = shadow?.querySelector('#error-count');
-        return {
-          id: item.id,
-          name: shadow?.querySelector('#name')?.textContent?.trim() || '',
-          version: shadow?.querySelector('#version')?.textContent?.trim() || '',
-          errors: (errorButton?.textContent || errorCount?.textContent || '').trim(),
-        };
+    const readExtensionItems = () =>
+      extensionPage.evaluate(() => {
+        const manager = document.querySelector('extensions-manager');
+        const items = manager?.shadowRoot?.querySelector('extensions-item-list')?.shadowRoot?.querySelectorAll('extensions-item') || [];
+        return [...items].map((item) => {
+          const shadow = item.shadowRoot;
+          const errorButton = shadow?.querySelector('#errors');
+          const errorCount = shadow?.querySelector('#error-count');
+          return {
+            id: item.id,
+            name: shadow?.querySelector('#name')?.textContent?.trim() || '',
+            version: shadow?.querySelector('#version')?.textContent?.trim() || '',
+            errors: (errorButton?.textContent || errorCount?.textContent || '').trim(),
+          };
+        });
       });
-    });
+    let extensionInfo = [];
+    for (let attempt = 0; attempt < 25; attempt += 1) {
+      await extensionPage.waitForTimeout(300);
+      extensionInfo = await readExtensionItems();
+      if (extensionInfo.some((item) => item.name === 'Flick Syntax for GitHub')) break;
+    }
     const extension = extensionInfo.find((item) => item.name === 'Flick Syntax for GitHub');
     check('chrome://extensions lists Flick Syntax for GitHub', Boolean(extension), JSON.stringify(extensionInfo));
     check('extension version is 0.1.0', extension?.version === '0.1.0', extension?.version || 'missing');
