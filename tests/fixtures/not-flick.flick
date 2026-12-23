@@ -1,0 +1,4 @@
+/// A .flick fixture: this file must never be highlighted by the extension.
+module Fixture.NotFlickGeneric exposing (value)
+
+let value = "flick files are out of scope"

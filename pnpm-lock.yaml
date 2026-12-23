@@ -176,6 +176,9 @@ importers:
       playwright-core:
         specifier: 1.66.1
         version: 1.66.1
+      pngjs:
+        specifier: 7.0.0
+        version: 7.0.0
 
 packages:
 
@@ -356,6 +359,10 @@ packages:
     engines: {node: '>=20'}
     hasBin: true
 
+  pngjs@7.0.0:
+    resolution: {integrity: sha512-LKWqWJRhstyYo9pGvgor/ivk2w94eSjE3RGVuzLGlr3NmD8bf7RcYGze1mNdEHRP6TRP6rMuDHk5t44hnTRyow==}
+    engines: {node: '>=14.19.0'}
+
 snapshots:
 
   '@esbuild/aix-ppc64@0.25.12':
@@ -468,3 +475,5 @@ snapshots:
       '@esbuild/win32-x64': 0.25.12
 
   playwright-core@1.66.1: {}
+
+  pngjs@7.0.0: {}

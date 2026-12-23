@@ -1,0 +1,4 @@
+/// A .fln fixture: this file must never be highlighted by the extension.
+module Fixture.NotFlick exposing (value)
+
+let value = "fln files are out of scope"
