@@ -576,6 +576,7 @@ async function main() {
     const markerOnIssues = await page.evaluate(() => window.__flickSpaMarker);
     check('SPA: navigation to Issues is same-document', markerOnIssues === 'keep', String(markerOnIssues));
     check('SPA: highlights are cleared on a non-Flick page', cleared.total === 0 && cleared.nameCount === 0, JSON.stringify(cleared));
+    await page.waitForTimeout(1500);
     await page.goBack();
     await waitForUrl('/blob/main/examples/demo\\.fl');
     await page.waitForSelector('.react-file-line', { timeout: 20000 });
