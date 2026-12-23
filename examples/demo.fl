@@ -54,8 +54,13 @@ let repeat_banner count =
     remaining = remaining - 1
   String.join "-- " parts
 
+greeting : String
+let greeting = "Hello from the diff fixture"
+
+// This line was added on the fixture branch so GitHub renders a .fl diff.
 main : Unit ->{Host.Console} Unit
 let main () =
   Host.Console.stdout_line (describe unit_square)
   Host.Console.stdout_line (show (areas [unit_square]))
   Host.Console.stdout_line (repeat_banner 2)
+  Host.Console.stdout_line greeting
