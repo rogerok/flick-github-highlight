@@ -67,8 +67,9 @@ def update_privacy_version(path: Path, new_version: str) -> None:
         text,
         count=1,
     )
-    if count == 1:
-        path.write_text(updated, encoding="utf-8")
+    if count != 1:
+        raise RuntimeError(f"could not update extension version in {path}")
+    path.write_text(updated, encoding="utf-8")
 
 
 def main(argv: list[str]) -> int:

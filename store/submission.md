@@ -15,7 +15,8 @@ for submission; the v0.1.0 tag and release remain unchanged in history.
   - Manifest at the archive root; 10 files: `manifest.json`,
     `flick-github-highlight.js`, `start.js`, `highlight.css`,
     `icons/icon-{16,32,48,128}.png`, `LICENSE`, `THIRD_PARTY_NOTICES.md`.
-  - Verify the download against `SHA256SUMS.txt` attached to the release:
+  - Verify the download against `SHA256SUMS.txt` attached to the release
+    (run from the directory containing both downloaded files):
     `sha256sum -c --ignore-missing SHA256SUMS.txt`.
 - Listing copy, permission justifications, privacy answers, review notes:
   [`listing.md`](listing.md).
