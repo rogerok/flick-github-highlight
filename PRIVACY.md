@@ -1,7 +1,7 @@
 # Privacy Policy — Flick Syntax for GitHub
 
 **Effective date:** 2026-12-24
-**Extension version:** 0.1.1
+**Extension version:** 0.1.2
 
 Flick Syntax for GitHub does not collect, store, share, or transmit any
 personal data or any other data.
