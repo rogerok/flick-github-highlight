@@ -6,12 +6,18 @@ module Browser exposing (..)
 
 // Elements, text nodes, ranges and highlights travel as opaque `JsValue`.
 // Nothing here rewrites page DOM; the only writes are `CSS.highlights` entries.
+// Bindings use `foreign pure` because Flick 0.4.0 `@export "main"` requires a
+// pure entry-point signature (`Unit -> Unit`).
 
 query_all : String -> List JsValue
 foreign pure query_all from inline "selector => Array.from(document.querySelectorAll(selector))"
 
 query_all_in : String -> JsValue -> List JsValue
 foreign pure query_all_in from inline "(selector, root) => Array.from(root.querySelectorAll(selector))"
+
+query_first : String -> JsValue -> Option JsValue
+foreign pure query_first from inline "(selector, root) => (root && root.querySelector ? root.querySelector(selector) : null)"
+  nullable
 
 by_id : String -> Option JsValue
 foreign pure by_id from inline "id => document.getElementById(id)"
@@ -32,10 +38,6 @@ foreign pure node_value from inline "node => (node && node.nodeType === 3 ? node
 text_content : JsValue -> String
 foreign pure text_content from inline "node => (node && node.textContent) || ''"
 
-parent : JsValue -> Option JsValue
-foreign pure parent from inline "node => node.parentElement || node.parentNode"
-  nullable
-
 closest : String -> JsValue -> Option JsValue
 foreign pure closest from inline "(selector, node) => (node && node.closest ? node.closest(selector) : null)"
   nullable
@@ -52,12 +54,6 @@ foreign pure closest_attr from inline """
 attribute : String -> JsValue -> Option String
 foreign pure attribute from inline "(name, node) => (node && node.getAttribute ? node.getAttribute(name) : null)"
   nullable
-
-tag_name : JsValue -> String
-foreign pure tag_name from inline "node => (node && node.tagName ? node.tagName.toLowerCase() : '')"
-
-class_name : JsValue -> String
-foreign pure class_name from inline "node => (node && typeof node.className === 'string' ? node.className : '')"
 
 has_class : String -> JsValue -> Bool
 foreign pure has_class from inline "(name, node) => !!(node && node.classList && node.classList.contains(name))"
@@ -76,7 +72,7 @@ foreign pure make_range from inline """
 
 highlight_supported : Unit -> Bool
 foreign pure highlight_supported from inline """
-  () => !!(window.CSS && CSS.highlights && CSS.highlights instanceof HighlightRegistry && typeof Highlight === 'function')
+  () => !!(window.CSS && CSS.highlights && typeof HighlightRegistry === 'function' && CSS.highlights instanceof HighlightRegistry && typeof Highlight === 'function')
   """
 
 highlight_set : String -> List JsValue -> Unit

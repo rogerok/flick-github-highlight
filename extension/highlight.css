@@ -1,6 +1,6 @@
 /*
  * Flick Syntax for GitHub — CSS Custom Highlight paints.
- * Colors come from GitHub's Primersyntax palette (--color-prettylights-syntax-*),
+ * Colors come from GitHub's Primer syntax palette (--color-prettylights-syntax-*),
  * so they follow the user's light, dark, dimmed and high-contrast themes.
  * The literal after each comma is only a light-theme fallback if GitHub
  * renames a variable.
@@ -15,5 +15,5 @@
 ::highlight(flick-gh-variable) { color: var(--color-prettylights-syntax-variable, #953800) !important; }
 ::highlight(flick-gh-member) { color: var(--color-prettylights-syntax-constant, #0550ae) !important; }
 ::highlight(flick-gh-label) { color: var(--color-prettylights-syntax-variable, #953800) !important; }
-::highlight(flick-gh-placeholder) { color: var(--color-prettylights-syntax-storage-modifier-import, #1f2328) !important; }
+::highlight(flick-gh-placeholder) { color: var(--color-prettylights-syntax-variable, #953800) !important; }
 ::highlight(flick-gh-attribute) { color: var(--color-prettylights-syntax-entity-tag, #116329) !important; }
