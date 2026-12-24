@@ -223,9 +223,16 @@ let add_surface_ranges buckets surface =
 apply_bucket : String -> JsValue -> Unit
 let apply_bucket name highlight =
   if Browser.highlight_size highlight == 0 then
-    Browser.highlight_delete name
+    if Browser.highlight_has name then Browser.highlight_delete name
   else
     Browser.highlight_register name highlight
+
+clear_buckets : Unit -> Unit
+let clear_buckets () =
+  List.fold_left
+    (fun _ name -> if Browser.highlight_has name then Browser.highlight_delete name)
+    ()
+    registry_names
 
 apply_buckets : Buckets -> Unit
 let apply_buckets buckets =
@@ -244,6 +251,9 @@ let apply_buckets buckets =
 
 apply : List Surface -> Unit
 let apply surfaces =
-  let buckets = create_buckets ()
-  List.fold_left (fun _ surface -> add_surface_ranges buckets surface) () surfaces
-  apply_buckets buckets
+  if List.is_empty surfaces then
+    clear_buckets ()
+  else
+    let buckets = create_buckets ()
+    List.fold_left (fun _ surface -> add_surface_ranges buckets surface) () surfaces
+    apply_buckets buckets

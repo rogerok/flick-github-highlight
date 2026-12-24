@@ -93,29 +93,104 @@ foreign pure highlight_add from inline "(highlight, range) => { highlight.add(ra
 highlight_size : JsValue -> Int
 foreign pure highlight_size from inline "highlight => highlight.size"
 
+highlight_has : String -> Bool
+foreign pure highlight_has from inline "name => CSS.highlights.has(name)"
+
 highlight_register : String -> JsValue -> Unit
 foreign pure highlight_register from inline "(name, highlight) => { CSS.highlights.set(name, highlight); }"
 
 highlight_delete : String -> Unit
 foreign pure highlight_delete from inline "(name) => { CSS.highlights.delete(name); }"
 
-// Scheduling and change observation.
+// Non-retaining weak references and a thin mutable cell for Main.
 
-schedule_refresh : Int -> (Unit -> Unit) -> Unit
-foreign pure schedule_refresh from inline """
-  (millis, action) => {
-    clearTimeout(window.__flickGitHubHighlightTimer);
-    window.__flickGitHubHighlightTimer = setTimeout(() => action(), millis);
+weak_ref : JsValue -> JsValue
+foreign pure weak_ref from inline "value => new WeakRef(value)"
+
+weak_same : JsValue -> JsValue -> Bool
+foreign pure weak_same from inline """
+  (ref, value) => {
+    const current = ref.deref();
+    return current !== undefined && current === value;
   }
   """
 
-observe : (Unit -> Unit) -> Unit
+cell_new : a -> JsValue
+foreign pure cell_new from inline "value => ({ value: Object.freeze(value) })"
+
+cell_read : JsValue -> a
+foreign pure cell_read from inline "cell => cell.value"
+
+cell_write : JsValue -> a -> Unit
+foreign pure cell_write from inline "(cell, value) => { cell.value = Object.freeze(value); }"
+
+// Primitives for timing and change observation.
+
+now_ms : Unit -> Float
+foreign pure now_ms from inline "() => Date.now()"
+
+set_timeout : Float -> (Unit -> Unit) -> JsValue
+foreign pure set_timeout from inline "(millis, action) => setTimeout(() => action(), millis)"
+
+clear_timeout : JsValue -> Unit
+foreign pure clear_timeout from inline "(handle) => { clearTimeout(handle); }"
+
+observe : String -> (Bool -> Unit) -> Unit
 foreign pure observe from inline """
-  (notify) => {
-    const observer = new MutationObserver(() => notify());
+  (selector, notify) => {
+    let lastPath = location.pathname;
+    const matchesTree = (node) =>
+      Boolean(
+        node &&
+        node.nodeType === 1 &&
+        ((node.matches && node.matches(selector)) || (node.querySelector && node.querySelector(selector)))
+      );
+    const isRelevant = (record) => {
+      if (record.type === 'characterData') {
+        const parent = record.target && record.target.parentElement;
+        return Boolean(parent && parent.closest && parent.closest(selector));
+      }
+      if (record.type === 'childList') {
+        const target = record.target;
+        if (
+          target &&
+          target.nodeType === 1 &&
+          ((target.matches && target.matches(selector)) || (target.closest && target.closest(selector)))
+        ) {
+          return true;
+        }
+        for (const node of record.addedNodes) {
+          if (matchesTree(node)) return true;
+        }
+        for (const node of record.removedNodes) {
+          if (matchesTree(node)) return true;
+        }
+      }
+      return false;
+    };
+    const observer = new MutationObserver((records) => {
+      if (location.pathname !== lastPath) {
+        lastPath = location.pathname;
+        notify(true);
+        return;
+      }
+      for (const record of records) {
+        if (isRelevant(record)) {
+          notify(false);
+          return;
+        }
+      }
+    });
     observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+    const onRoute = () => {
+      lastPath = location.pathname;
+      notify(true);
+    };
     for (const event of ['popstate', 'hashchange', 'turbo:load', 'turbo:render', 'pjax:end']) {
-      window.addEventListener(event, () => notify());
+      window.addEventListener(event, onRoute);
+    }
+    if (window.navigation && typeof window.navigation.addEventListener === 'function') {
+      window.navigation.addEventListener('navigatesuccess', onRoute);
     }
   }
   """
