@@ -21,14 +21,17 @@ const browser = await chromium.launch({
   headless: true,
   args: ['--no-sandbox', '--disable-gpu'],
 });
-const page = await browser.newPage({ viewport: { width: 128, height: 128 }, deviceScaleFactor: 1 });
-for (const [size, out] of outputs) {
-  await page.setViewportSize({ width: size, height: size });
-  const sized = svg.replace('width="32" height="32"', `width="${size}" height="${size}"`);
-  await page.setContent(
-    `<html><body style="margin:0;background:transparent"><div id="icon" style="width:${size}px;height:${size}px">${sized}</div></body></html>`,
-  );
-  await page.locator('#icon').screenshot({ path: out, omitBackground: true });
-  console.log(`${size}px -> ${out}`);
+try {
+  const page = await browser.newPage({ viewport: { width: 128, height: 128 }, deviceScaleFactor: 1 });
+  for (const [size, out] of outputs) {
+    await page.setViewportSize({ width: size, height: size });
+    const sized = svg.replace('width="32" height="32"', `width="${size}" height="${size}"`);
+    await page.setContent(
+      `<html><body style="margin:0;background:transparent"><div id="icon" style="width:${size}px;height:${size}px">${sized}</div></body></html>`,
+    );
+    await page.locator('#icon').screenshot({ path: out, omitBackground: true });
+    console.log(`${size}px -> ${out}`);
+  }
+} finally {
+  await browser.close();
 }
-await browser.close();

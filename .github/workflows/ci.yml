@@ -71,3 +71,5 @@ jobs:
           flick run ci
           python3 scripts/package.py
           python3 scripts/check.py
+          git diff --exit-code store/
+          node tests/dom.mjs

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-Chrome end-to-end verification for Flick Syntax for GitHub (v0.1.1).
+ * Real-Chrome end-to-end verification for Flick Syntax for GitHub.
  *
  * Loads the packaged extension (dist/extension) into Chrome for Testing,
  * visits live GitHub surfaces owned by this project and checks:
@@ -216,11 +216,22 @@ async function scrollForHighlights(page, rounds = 16, minTotal = 1) {
 async function surfaceCheck(page, mode) {
   return page.evaluate((surfaceMode) => {
     const labelOf = (region) => {
-      const id = region.getAttribute('aria-labelledby');
-      const heading = id ? document.getElementById(id) : null;
-      return heading ? (heading.textContent || '').trim() : '';
+      const raw = region.getAttribute('aria-labelledby') || '';
+      return raw
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean)
+        .map((id) => (document.getElementById(id)?.textContent || '').trim())
+        .filter(Boolean)
+        .join(' ');
     };
     const isFlLabel = (text) => /\.fl[\u200e\u200f]*$/.test(text);
+    const isLegacyFl = (file) => {
+      if (!file) return false;
+      const fileType = file.getAttribute('data-file-type');
+      if (fileType !== null) return fileType === '.fl';
+      return (file.getAttribute('data-tagsearch-path') || '').endsWith('.fl');
+    };
     const inside = (node) => {
       const el = node.nodeType === 3 ? node.parentElement : node;
       if (!el) return false;
@@ -230,15 +241,14 @@ async function surfaceCheck(page, mode) {
         return Boolean(pre) && pre.getAttribute('lang') === 'flick';
       }
       if (surfaceMode === 'legacy') {
-        const file = el.closest('.file.js-file');
-        return Boolean(file) && file.getAttribute('data-file-type') === '.fl';
+        return isLegacyFl(el.closest('.file.js-file'));
       }
       if (surfaceMode === 'new') {
         const region = el.closest('[role="region"][aria-labelledby]');
         return Boolean(region) && isFlLabel(labelOf(region));
       }
       const file = el.closest('.file.js-file');
-      if (file) return file.getAttribute('data-file-type') === '.fl';
+      if (file) return isLegacyFl(file);
       const region = el.closest('[role="region"][aria-labelledby]');
       return Boolean(region) && isFlLabel(labelOf(region));
     };
@@ -279,9 +289,12 @@ async function overlapCheck(page) {
     }
     let overlaps = 0;
     for (const list of perNode.values()) {
+      if (list.length < 2) continue;
       list.sort((a, b) => a.start - b.start || a.end - b.end);
+      let maxEnd = list[0].end;
       for (let i = 1; i < list.length; i += 1) {
-        if (list[i].start < list[i - 1].end) overlaps += 1;
+        if (list[i].start < maxEnd) overlaps += 1;
+        if (list[i].end > maxEnd) maxEnd = list[i].end;
       }
     }
     return { total, multiNode, overlaps };
@@ -760,29 +773,31 @@ async function main() {
     console.error('dist/extension/manifest.json is missing: run python3 scripts/package.py first.');
     process.exit(2);
   }
+  const expectedVersion = JSON.parse(fs.readFileSync(path.join(EXT, 'manifest.json'), 'utf8')).version;
   fs.mkdirSync(SHOTS, { recursive: true });
   fs.mkdirSync(path.dirname(REPORT), { recursive: true });
 
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'flick-live-'));
-  const context = await chromium.launchPersistentContext(profile, {
-    executablePath: CHROME,
-    headless: false,
-    ignoreDefaultArgs: ['--disable-extensions'],
-    viewport: VIEW,
-    deviceScaleFactor: 1,
-    args: [
-      `--disable-extensions-except=${EXT}`,
-      `--load-extension=${EXT}`,
-      '--no-first-run',
-      '--no-default-browser-check',
-      '--no-sandbox',
-      '--disable-gpu',
-      '--window-size=1280,800',
-    ],
-  });
-  await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: 'https://github.com' });
+  let context = null;
 
   try {
+    context = await chromium.launchPersistentContext(profile, {
+      executablePath: CHROME,
+      headless: false,
+      ignoreDefaultArgs: ['--disable-extensions'],
+      viewport: VIEW,
+      deviceScaleFactor: 1,
+      args: [
+        `--disable-extensions-except=${EXT}`,
+        `--load-extension=${EXT}`,
+        '--no-first-run',
+        '--no-default-browser-check',
+        '--no-sandbox',
+        '--disable-gpu',
+        '--window-size=1280,800',
+      ],
+    });
+    await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: 'https://github.com' });
     // --- Extension identity and load health (chrome://extensions) ---
     const extensionPage = await context.newPage();
     await extensionPage.goto('chrome://extensions', { waitUntil: 'domcontentloaded' });
@@ -810,7 +825,7 @@ async function main() {
     }
     const extension = extensionInfo.find((item) => item.name === 'Flick Syntax for GitHub');
     check('chrome://extensions lists Flick Syntax for GitHub', Boolean(extension), JSON.stringify(extensionInfo));
-    check('extension version is 0.1.1', extension?.version === '0.1.1', extension?.version || 'missing');
+    check(`extension version is ${expectedVersion}`, extension?.version === expectedVersion, extension?.version || 'missing');
     check('extension loaded without errors', extension?.errors === '', extension?.errors || 'none');
     const extId = extension?.id || '';
     metrics.extensionId = extId;
@@ -1760,7 +1775,7 @@ async function main() {
       chrome: metrics.chrome,
       extensionId: metrics.extensionId,
       extensionDir: path.relative(ROOT, EXT),
-      extensionVersion: JSON.parse(fs.readFileSync(path.join(EXT, 'manifest.json'), 'utf8')).version,
+      extensionVersion: expectedVersion,
       urls: metrics.urls,
       surfaces: metrics.surfaces,
       themes: metrics.themes,
@@ -1783,7 +1798,8 @@ async function main() {
       process.exitCode = 1;
     }
   } finally {
-    await context.close().catch(() => {});
+    if (context) await context.close().catch(() => {});
+    fs.rmSync(profile, { recursive: true, force: true });
   }
 }
 

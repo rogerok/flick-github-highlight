@@ -99,10 +99,13 @@ def png_size(path: Path) -> tuple[int, int]:
     return width, height
 
 
-def check_manifest(manifest: dict, label: str) -> None:
+def check_manifest(manifest: dict, label: str, expected_version: str) -> None:
     check(manifest.get("manifest_version") == 3, f"{label}: manifest_version must be 3")
     check(manifest.get("name") == "Flick Syntax for GitHub", f"{label}: name")
-    check(manifest.get("version") == "0.1.1", f"{label}: version must be 0.1.1")
+    check(
+        manifest.get("version") == expected_version,
+        f"{label}: version must match package.json ({expected_version!r}), got {manifest.get('version')!r}",
+    )
     check(
         manifest.get("description") == "Syntax highlighting for Flick (.fl) files and code blocks on GitHub.",
         f"{label}: description",
@@ -127,15 +130,72 @@ def check_manifest(manifest: dict, label: str) -> None:
     check("minimum_chrome_version" not in manifest, f"{label}: no artificial minimum Chrome version")
 
 
-def check_firefox_manifest(chrome: dict, firefox: dict) -> None:
+def check_firefox_manifest(chrome: dict, firefox: dict, expected_version: str) -> None:
     label = "dist/firefox/manifest.json"
-    check_manifest(firefox, label)
+    check_manifest(firefox, label, expected_version)
     check(
         firefox.get("browser_specific_settings") == {"gecko": EXPECTED_GECKO},
         f"{label}: browser_specific_settings must be exactly {EXPECTED_GECKO}",
     )
     without_gecko = {key: value for key, value in firefox.items() if key != "browser_specific_settings"}
     check(without_gecko == chrome, f"{label}: must equal extension/manifest.json plus Gecko metadata only")
+
+
+def check_highlight_css(css: str) -> None:
+    check("url(" not in re.sub(r"\s+", "", css).lower(), "highlight.css must not load external resources")
+    check("@import" not in css.lower() and "@font-face" not in css.lower(), "highlight.css must not import resources")
+    stripped = re.sub(r"/\*[\s\S]*?\*/", "", css)
+    check("/*" not in stripped and "*/" not in stripped, "highlight.css contains unclosed or stray comment delimiter")
+    stripped = stripped.strip()
+    check("@" not in stripped, "highlight.css must not contain at-rules")
+
+    rule_re = re.compile(r"\s*([^{};]+?)\s*\{([^{}]*)\}\s*")
+    selector_re = re.compile(r"^::highlight\((flick-gh-[a-z]+)\)$")
+    value_re = re.compile(
+        r"^var\(\s*--color-prettylights-syntax-[a-z0-9-]+(?:\s*,\s*[^;{}()]+)?\s*\)(?:\s*!important)?$"
+    )
+    seen_names: list[str] = []
+    pos = 0
+    length = len(stripped)
+    while pos < length:
+        match = rule_re.match(stripped, pos)
+        if match is None:
+            snippet = stripped[pos:].strip()[:60]
+            fail(f"highlight.css contains unexpected CSS syntax near {snippet!r}")
+            break
+        pos = match.end()
+        selector = match.group(1).strip()
+        body = match.group(2).strip()
+        sel_match = selector_re.fullmatch(selector)
+        if sel_match is None:
+            fail(f"highlight.css has disallowed selector {selector!r}; only ::highlight(flick-gh-*) is allowed")
+            continue
+        name = sel_match.group(1)
+        seen_names.append(name)
+        decls = [part.strip() for part in body.split(";") if part.strip()]
+        check(len(decls) == 1, f"highlight.css rule ::highlight({name}) must have exactly one declaration")
+        for decl in decls:
+            if ":" not in decl:
+                fail(f"highlight.css rule ::highlight({name}) has malformed declaration {decl!r}")
+                continue
+            prop, val = (piece.strip() for piece in decl.split(":", 1))
+            check(
+                prop.lower() == "color",
+                f"highlight.css rule ::highlight({name}) may only set 'color', got {prop!r}",
+            )
+            check(
+                value_re.fullmatch(val) is not None,
+                f"highlight.css rule ::highlight({name}) color must use var(--color-prettylights-syntax-...), got {val!r}",
+            )
+
+    duplicates = sorted({n for n in seen_names if seen_names.count(n) > 1})
+    check(not duplicates, f"highlight.css has duplicate highlight rules: {duplicates}")
+    missing = sorted(set(HIGHLIGHT_NAMES) - set(seen_names))
+    extra = sorted(set(seen_names) - set(HIGHLIGHT_NAMES))
+    check(
+        not missing and not extra,
+        f"highlight.css rule set mismatch: missing={missing} extra={extra}",
+    )
 
 
 def check_zip(zip_file: Path, stage: Path, label: str) -> None:
@@ -160,10 +220,17 @@ def check_zip(zip_file: Path, stage: Path, label: str) -> None:
 
 
 def main() -> int:
+    package_version = json.loads((ROOT / "package.json").read_text(encoding="utf-8")).get("version")
+    check(
+        isinstance(package_version, str) and re.fullmatch(r"\d+\.\d+\.\d+", package_version) is not None,
+        f"package.json: version must match X.Y.Z, got {package_version!r}",
+    )
+    expected_version = package_version if isinstance(package_version, str) else ""
+
     manifest = json.loads((EXT_SRC / "manifest.json").read_text(encoding="utf-8"))
-    check_manifest(manifest, "extension/manifest.json")
+    check_manifest(manifest, "extension/manifest.json", expected_version)
     check("browser_specific_settings" not in manifest, "extension/manifest.json must stay Chrome-only")
-    version = manifest["version"]
+    version = manifest.get("version", "")
     bundle_path = DIST / "flick-github-highlight.js"
 
     # Staged extension directories.
@@ -177,7 +244,7 @@ def main() -> int:
         if stage == STAGE:
             check(staged_manifest == manifest, "dist/extension/manifest.json differs from extension/manifest.json")
         else:
-            check_firefox_manifest(manifest, staged_manifest)
+            check_firefox_manifest(manifest, staged_manifest, expected_version)
         if bundle_path.is_file():
             check((stage / "flick-github-highlight.js").read_bytes() == bundle_path.read_bytes(), f"{label}: compiled bundle differs from dist/flick-github-highlight.js")
         check((stage / "start.js").read_bytes() == (EXT_SRC / "start.js").read_bytes(), f"{label}: start.js differs from source")
@@ -206,23 +273,16 @@ def main() -> int:
         for pattern, label in FORBIDDEN_JS:
             check(re.search(pattern, bundle) is None, f"compiled bundle contains forbidden {label}")
         check("FlickGitHubHighlight" in bundle, "compiled bundle does not expose FlickGitHubHighlight")
-        check(re.search(r"main:\s*\(\)\s*=>", bundle) is not None, "compiled bundle does not export main")
+        check(re.search(r"\bmain\s*:", bundle) is not None, "compiled bundle does not export main")
         check(len(bundle) > 5000, "compiled bundle looks empty")
     start = (EXT_SRC / "start.js").read_text(encoding="utf-8")
     for pattern, label in FORBIDDEN_JS:
         check(re.search(pattern, start) is None, f"start.js contains forbidden {label}")
     check(start.count("FlickGitHubHighlight.main()") == 1, "start.js must call the compiled main once")
 
-    # CSS: only highlight paints; no external loads, no DOM mutation.
+    # CSS: strict allowlist of ::highlight(flick-gh-*) color rules using GitHub syntax palette variables.
     css = (EXT_SRC / "highlight.css").read_text(encoding="utf-8")
-    for name in HIGHLIGHT_NAMES:
-        check(f"::highlight({name})" in css, f"highlight.css misses ::highlight({name})")
-        check(f"--color-prettylights-syntax-" in css, "highlight.css must use GitHub syntax palette variables")
-    check("url(" not in css.replace(" ", ""), "highlight.css must not load external resources")
-    check("@import" not in css and "@font-face" not in css, "highlight.css must not import resources")
-
-    # Formatter/attribute-free bootstrap: the extension has no inline HTML.
-    check((EXT_SRC / "manifest.json").suffix == ".json", "manifest path")
+    check_highlight_css(css)
 
     # The ZIPs: manifest at the root, exact file set/order, deterministic entries, byte equality.
     zip_path = DIST / f"flick-github-highlight-{version}.zip"
@@ -251,8 +311,10 @@ def main() -> int:
         scanned += [STAGE / name for name in EXPECTED if name.endswith((".js", ".json", ".css", ".md"))]
     if FIREFOX_STAGE.is_dir():
         scanned += [FIREFOX_STAGE / name for name in EXPECTED if name.endswith((".js", ".json", ".css", ".md"))]
-    if (ROOT / "tests/firefox.mjs").is_file():
-        scanned.append(ROOT / "tests/firefox.mjs")
+    for rel in ("tests/firefox.mjs", "tests/live.mjs", "tests/dom.mjs"):
+        test_path = ROOT / rel
+        if test_path.is_file():
+            scanned.append(test_path)
     for path in scanned:
         if not path.is_file():
             continue

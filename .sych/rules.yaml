@@ -12,19 +12,21 @@ rules:
       paths:
         - "extension/manifest.json"
         - "extension/**"
+        - "scripts/package.py"
         - "scripts/check.py"
-    statement: "The extension ships a Manifest V3 manifest with exactly one content script matching only `https://github.com/*` and declares no permissions, host permissions, background worker, UI, storage or other privileged manifest surface."
-    rationale: "The extension reads Flick code GitHub already renders and computes highlights locally; any extra manifest access would contradict README.md and PRIVACY.md and widen Chrome's install warning."
+    statement: "The extension ships a Manifest V3 manifest for Chrome (`extension/manifest.json`) and a derived Firefox manifest (`dist/firefox/manifest.json`, adding only `browser_specific_settings.gecko`), each with exactly one content script matching only `https://github.com/*` and declaring no permissions, host permissions, background worker, UI, storage or other privileged manifest surface."
+    rationale: "The extension reads Flick code GitHub already renders and computes highlights locally; any extra manifest access would contradict README.md and PRIVACY.md and widen browser install warnings."
     contract_refs:
       - ".sych/contracts/highlight-invariants.md"
     acceptance:
       evidence_kinds:
         - source
       criteria:
-        - "`extension/manifest.json` keeps `manifest_version: 3`, the current release version (also recorded in `package.json`), exactly one `content_scripts` entry with `matches` exactly `[\"https://github.com/*\"]`, `js` exactly `[\"flick-github-highlight.js\", \"start.js\"]`, `css` exactly `[\"highlight.css\"]`, and `run_at: document_idle`."
-        - "The manifest contains none of `permissions`, `host_permissions`, `optional_permissions`, `background`, `action`, `options_page`, `options_ui`, `storage`, `web_accessible_resources`, `devtools_page`, or `side_panel`."
+        - "`extension/manifest.json` keeps `manifest_version: 3`, the current release version matching `package.json`, no `browser_specific_settings`, exactly one `content_scripts` entry with `matches` exactly `[\"https://github.com/*\"]`, `js` exactly `[\"flick-github-highlight.js\", \"start.js\"]`, `css` exactly `[\"highlight.css\"]`, and `run_at: document_idle`."
+        - "`dist/firefox/manifest.json` equals `extension/manifest.json` plus only the pinned `browser_specific_settings.gecko` block (`id`, `strict_min_version`, and `data_collection_permissions: { required: [\"none\"] }`)."
+        - "Neither manifest contains `permissions`, `host_permissions`, `optional_permissions`, `background`, `action`, `options_page`, `options_ui`, `storage`, `web_accessible_resources`, `devtools_page`, or `side_panel`."
         - "The content script uses no `exclude_matches`, `all_frames`, `match_origin_as_fallback`, `match_about_blank`, or non-ISOLATED `world`."
-        - "`scripts/check.py` continues to reject any manifest deviation from these expectations."
+        - "`scripts/check.py` continues to enforce both Chrome and Firefox manifests against `package.json`'s version and reject any deviation."
 
   - id: HL-02
     version: 1
@@ -89,7 +91,7 @@ rules:
         - "src/Highlight.fl"
         - "src/Surfaces.fl"
         - "tests/**"
-    statement: "Lexer offsets, Range boundaries and size caps are UTF-16 code-unit counts matching DOM text nodes, and only `.fl` blobs, `.fl` diff files and Markdown fences tagged exactly `flick` are highlighted, skipping syntax-marked content and all other files, paths and hosts."
+    statement: "Lexer offsets, Range boundaries and size caps are UTF-16 code-unit counts matching DOM text nodes, and only `.fl` blobs and blame views, `.fl` diff files and Markdown fences tagged exactly `flick` are highlighted, skipping `pl-*` syntax-marked content and all other files, paths and hosts."
     rationale: "DOM Range offsets count UTF-16 code units, so code-point or byte offsets would paint the wrong characters; README.md scopes highlighting to `.fl`/`flick` and excludes `.fln`, `.flick`, GitHub Enterprise, raw.githubusercontent.com and search pages."
     contract_refs:
       - ".sych/contracts/highlight-invariants.md"
@@ -98,7 +100,7 @@ rules:
         - source
       criteria:
         - "`src/Lexer.fl`, `src/Surfaces.fl` and `src/Highlight.fl` index strings by UTF-16 code units (`String.length`, `String.char_code_at`, DOM `Range` offsets), not by Unicode code points or bytes, and map every token through the per-text-node `Piece` offsets."
-        - "`src/Surfaces.fl` collects only plain Markdown `pre[lang=\"flick\"]` blocks, `.fl` blobs (path ending `.fl` and containing `/blob/`), legacy diffs marked `data-file-type=\".fl\"`, and current React diffs whose region label ends `.fl`; it skips any surface with syntax markup and returns nothing for `/search`."
+        - "`src/Surfaces.fl` collects only plain Markdown `pre[lang=\"flick\"]` blocks, `.fl` blob and blame views (path ending `.fl` and containing `/blob/` or `/blame/`), legacy diffs marked `data-file-type=\".fl\"` (falling back to `data-tagsearch-path` ending `.fl` when `data-file-type` is absent), and current React diffs whose region label ends `.fl`; it skips any surface whose lines contain GitHub `pl-*` syntax markup (while allowing GitHub word-diff `<span class=\"x\">` emphasis) and returns nothing for `/search`."
         - "`src/Surfaces.fl` keeps a 300000-UTF-16-unit per-surface cap and 600000-unit per-page budget; surfaces above them are skipped rather than truncated."
 
   - id: HL-05
@@ -131,7 +133,7 @@ rules:
   - id: HL-06
     version: 1
     owner: "maintainers"
-    title: "Release ZIP is autonomous, deterministic and has manifest.json at the root"
+    title: "Release ZIPs are autonomous, deterministic and have manifest.json at the root"
     kind: invariant
     required: true
     severity_on_violation: medium
@@ -142,14 +144,14 @@ rules:
         - "extension/**"
         - "store/*.zip"
         - "README.md"
-    statement: "The release package is a self-contained ZIP whose root contains `manifest.json` and exactly the allowlisted extension files, built deterministically by `scripts/package.py`; the `store/` copy must stay byte-identical to the build output."
-    rationale: "README.md Install requires `manifest.json` at the root of the unpacked folder/ZIP; the store ZIP is the owner-ready upload and scripts/check.py enforces the layout, byte equality, fixed timestamps and size bound."
+    statement: "The Chrome and Firefox release packages are self-contained ZIPs whose root contains `manifest.json` and exactly the allowlisted extension files, built deterministically by `scripts/package.py`; the Chrome `store/` copy must stay byte-identical to the build output and Firefox ZIPs are never copied to `store/`."
+    rationale: "README.md Install requires `manifest.json` at the root of the unpacked folder/ZIP; the Chrome store ZIP is the owner-ready upload while Firefox ships `dist/flick-github-highlight-<version>-firefox.zip`, and scripts/check.py plus CI enforce the layout, byte equality, freshness, fixed timestamps and size bound."
     contract_refs:
       - ".sych/contracts/highlight-invariants.md"
     acceptance:
       evidence_kinds:
         - source
       criteria:
-        - "`scripts/package.py` stages only `manifest.json`, `flick-github-highlight.js`, `start.js`, `highlight.css`, the four icons, `LICENSE` and `THIRD_PARTY_NOTICES.md`; it writes a deterministic ZIP with sorted entries and timestamp `(2000,1,1,0,0,0)`, then copies the same bytes to `store/`."
-        - "`dist/extension/` and the ZIP contain `manifest.json` at the root and no extra or missing files; ZIP entries match `dist/extension/` byte-for-byte and `store/flick-github-highlight-<version>.zip` (with the manifest's current version) matches the build output."
-        - "The ZIP and extension stay standalone: loading or running them needs no network, remote import or runtime download (see HL-02)."
+        - "`scripts/package.py` stages only `manifest.json`, `flick-github-highlight.js`, `start.js`, `highlight.css`, the four icons, `LICENSE` and `THIRD_PARTY_NOTICES.md` into `dist/extension/` (Chrome) and `dist/firefox/` (Firefox, with `browser_specific_settings.gecko` added to `manifest.json` and all other assets byte-identical); it writes deterministic ZIPs (`dist/flick-github-highlight-<version>.zip` and `dist/flick-github-highlight-<version>-firefox.zip`) with sorted entries and timestamp `(2000,1,1,0,0,0)`, then copies only the Chrome ZIP to `store/`."
+        - "`dist/extension/`, `dist/firefox/` and both ZIPs contain `manifest.json` at the root and no extra or missing files; ZIP entries match their staged directories byte-for-byte, `store/flick-github-highlight-<version>.zip` matches the Chrome build output (and stays fresh in git via CI `git diff --exit-code store/`), and no Firefox ZIP exists in `store/`."
+        - "Both ZIPs and extensions stay standalone: loading or running them needs no network, remote import or runtime download (see HL-02)."
