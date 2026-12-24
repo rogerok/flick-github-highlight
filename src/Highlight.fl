@@ -1,14 +1,14 @@
-/// Maps lexer tokens to DOM Ranges and registers them as CSS Custom
-/// Highlights, one namespaced highlight per token family. It adds no nodes,
-/// spans or text: the page DOM is read and left exactly as it was.
-module Highlight exposing (registry_names, apply)
+/// Maps lexer tokens to per-piece single-node DOM Ranges and registers them as
+/// CSS Custom Highlights, one namespaced highlight per token family. It adds no
+/// nodes, spans or text: the page DOM is read and left exactly as it was.
+module Highlight exposing (Span, registry_names, map_spans, apply)
 
 import Browser
 import Chunk
-import EqHash
-import HashMap
 import Lexer exposing (Token, TokenKind(..))
 import Surfaces exposing (Piece, Surface)
+
+type alias Span = { piece_index : Int; start : Int; stop : Int; category : TokenKind }
 
 registry_names : List String
 let registry_names = [
@@ -26,126 +26,224 @@ let registry_names = [
   "flick-gh-attribute",
 ]
 
-name_of : TokenKind -> Option String
-let name_of category =
+type alias Buckets = {
+  comment : JsValue
+  string : JsValue
+  constant : JsValue
+  keyword : JsValue
+  operator : JsValue
+  type_name : JsValue
+  function_name : JsValue
+  variable : JsValue
+  member : JsValue
+  label : JsValue
+  placeholder : JsValue
+  attribute : JsValue
+}
+
+create_buckets : Unit -> Buckets
+let create_buckets () = {
+  comment = Browser.highlight_new ()
+  string = Browser.highlight_new ()
+  constant = Browser.highlight_new ()
+  keyword = Browser.highlight_new ()
+  operator = Browser.highlight_new ()
+  type_name = Browser.highlight_new ()
+  function_name = Browser.highlight_new ()
+  variable = Browser.highlight_new ()
+  member = Browser.highlight_new ()
+  label = Browser.highlight_new ()
+  placeholder = Browser.highlight_new ()
+  attribute = Browser.highlight_new ()
+}
+
+bucket_of : TokenKind -> Buckets -> Option JsValue
+let bucket_of category buckets =
   match category with
-  | Comment -> Some "flick-gh-comment"
-  | DocComment -> Some "flick-gh-comment"
-  | StringLit -> Some "flick-gh-string"
-  | CharLit -> Some "flick-gh-constant"
-  | NumberLit -> Some "flick-gh-constant"
-  | BoolLit -> Some "flick-gh-constant"
-  | Keyword -> Some "flick-gh-keyword"
-  | Operator -> Some "flick-gh-operator"
-  | TypeName -> Some "flick-gh-type"
-  | FunctionName -> Some "flick-gh-function"
-  | ValueName -> Some "flick-gh-variable"
-  | MemberName -> Some "flick-gh-member"
-  | LabelName -> Some "flick-gh-label"
-  | Placeholder -> Some "flick-gh-placeholder"
-  | Attribute -> Some "flick-gh-attribute"
+  | Comment -> Some buckets.comment
+  | DocComment -> Some buckets.comment
+  | StringLit -> Some buckets.string
+  | CharLit -> Some buckets.constant
+  | NumberLit -> Some buckets.constant
+  | BoolLit -> Some buckets.constant
+  | Keyword -> Some buckets.keyword
+  | Operator -> Some buckets.operator
+  | TypeName -> Some buckets.type_name
+  | FunctionName -> Some buckets.function_name
+  | ValueName -> Some buckets.variable
+  | MemberName -> Some buckets.member
+  | LabelName -> Some buckets.label
+  | Placeholder -> Some buckets.placeholder
+  | Attribute -> Some buckets.attribute
   | Punctuation -> None
 
-piece_for_start : Int -> Chunk.Chunk Piece -> Option Piece
-let piece_for_start offset pieces =
-  let count = Chunk.size pieces
-  let mut low = 0
-  let mut high = count
-  while low < high do
-    let middle = (low + high) / 2
-    match Chunk.get middle pieces with
-    | Some piece -> if piece.stop <= offset then low = middle + 1 else high = middle
-    | None -> high = middle
-  match Chunk.get low pieces with
-  | Some piece -> if piece.start <= offset && offset < piece.stop then Some piece else None
-  | None -> None
+is_highlighted : TokenKind -> Bool
+let is_highlighted category =
+  match category with
+  | Comment -> true
+  | DocComment -> true
+  | StringLit -> true
+  | CharLit -> true
+  | NumberLit -> true
+  | BoolLit -> true
+  | Keyword -> true
+  | Operator -> true
+  | TypeName -> true
+  | FunctionName -> true
+  | ValueName -> true
+  | MemberName -> true
+  | LabelName -> true
+  | Placeholder -> true
+  | Attribute -> true
+  | Punctuation -> false
 
-piece_for_stop : Int -> Chunk.Chunk Piece -> Option Piece
-let piece_for_stop offset pieces =
-  let count = Chunk.size pieces
-  let mut low = 0
-  let mut high = count
-  while low < high do
-    let middle = (low + high) / 2
-    match Chunk.get middle pieces with
-    | Some piece -> if piece.stop < offset then low = middle + 1 else high = middle
-    | None -> high = middle
-  match Chunk.get low pieces with
-  | Some piece -> if piece.start < offset && offset <= piece.stop then Some piece else None
-  | None -> None
+bounds_stop_le : Int -> Int -> Chunk.Chunk (Int, Int) -> Bool
+let bounds_stop_le idx offset bounds =
+  match Chunk.get idx bounds with
+  | Some (_, p_stop) -> p_stop <= offset
+  | None -> false
 
-token_range : Chunk.Chunk Piece -> Token -> Option JsValue
-let token_range pieces token =
-  match piece_for_start token.start pieces with
-  | Some first ->
-    (
-      match piece_for_stop token.stop pieces with
-      | Some last ->
-        Some
-          (Browser.make_range
-            first.node
-            (token.start - first.start)
-            last.node
-            (token.stop - last.start))
-      | None -> None
-    )
-  | None -> None
+piece_stop_le : Int -> Int -> Chunk.Chunk Piece -> Bool
+let piece_stop_le idx offset pieces =
+  match Chunk.get idx pieces with
+  | Some piece -> piece.stop <= offset
+  | None -> false
 
-type alias Highlights = HashMap.HashMap EqHash.Canonical String JsValue
+// Pure two-pointer O(T + P) sweep over ordered piece bounds and monotone
+// tokens. Emits one piece-local clamped Span per piece intersecting
+// [token.start, token.stop), so unit tests verify the exact mapping logic
+// without DOM dependencies.
+map_spans : List (Int, Int) -> List Token -> List Span
+let map_spans piece_bounds tokens =
+  let bounds = Chunk.from_list piece_bounds
+  let count = Chunk.size bounds
+  if count == 0 then
+    []
+  else
+    let final =
+      List.fold_left
+        (fun state token ->
+          if not (is_highlighted token.category) then
+            state
+          else
+            let mut idx = state.idx
+            while idx < count && bounds_stop_le idx token.start bounds do idx = idx + 1
+            let mut k = idx
+            let mut scanning = true
+            let mut built = state.built
+            while scanning && k < count do
+              match Chunk.get k bounds with
+              | Some (p_start, p_stop) ->
+                if p_start >= token.stop then
+                  scanning = false
+                else
+                  let seg_start = if token.start > p_start then token.start else p_start
+                  let seg_stop = if token.stop < p_stop then token.stop else p_stop
+                  if seg_stop > seg_start then
+                    built =
+                      Chunk.append
+                        {
+                          piece_index = k
+                          start = seg_start - p_start
+                          stop = seg_stop - p_start
+                          category = token.category
+                        }
+                        built
+                  k = k + 1
+              | None -> scanning = false
+            { idx = idx; built = built }
+        )
+        { idx = 0; built = Chunk.empty }
+        tokens
+    Chunk.to_list final.built
 
-create_highlights : Unit -> Highlights
-let create_highlights () =
-  List.fold_left
-    (fun acc name -> HashMap.insert name (Browser.highlight_new ()) acc)
-    HashMap.empty
-    registry_names
-
-surface_ranges : Surface -> List (String, JsValue)
-let surface_ranges surface =
+// Two-pointer O(T + P) sweep over a surface's ordered text-node pieces and
+// monotone tokens. Every emitted DOM Range stays within a single text node
+// (startContainer === endContainer === piece.node), preventing diff UI bleed
+// and preserving tokens that extend past the last piece before empty lines.
+surface_ranges : Buckets -> Surface -> List (JsValue, JsValue)
+let surface_ranges buckets surface =
   let pieces = Chunk.from_list surface.pieces
-  let built =
-    List.fold_left
-      (fun acc token ->
-        match name_of token.category with
-        | Some name ->
-          (
-            match token_range pieces token with
-            | Some range -> Chunk.append (name, range) acc
-            | None -> acc
-          )
-        | None -> acc
-      )
-      Chunk.empty
-      (Lexer.lex surface.text)
-  Chunk.to_list built
+  let count = Chunk.size pieces
+  if count == 0 then
+    []
+  else
+    let final =
+      List.fold_left
+        (fun state token ->
+          match bucket_of token.category buckets with
+          | None -> state
+          | Some highlight ->
+            let mut idx = state.idx
+            while idx < count && piece_stop_le idx token.start pieces do idx = idx + 1
+            let mut k = idx
+            let mut scanning = true
+            let mut built = state.built
+            while scanning && k < count do
+              match Chunk.get k pieces with
+              | Some piece ->
+                if piece.start >= token.stop then
+                  scanning = false
+                else
+                  let seg_start = if token.start > piece.start then token.start else piece.start
+                  let seg_stop = if token.stop < piece.stop then token.stop else piece.stop
+                  if seg_stop > seg_start then
+                    built =
+                      Chunk.append
+                        (
+                          highlight,
+                          Browser.make_range
+                            piece.node
+                            (seg_start - piece.start)
+                            piece.node
+                            (seg_stop - piece.start),
+                        )
+                        built
+                  k = k + 1
+              | None -> scanning = false
+            { idx = idx; built = built }
+        )
+        { idx = 0; built = Chunk.empty }
+        (Lexer.lex surface.text)
+    Chunk.to_list final.built
 
-add_surface_ranges : Highlights -> Surface -> Unit
-let add_surface_ranges highlights surface =
+add_surface_ranges : Buckets -> Surface -> Unit
+let add_surface_ranges buckets surface =
   Browser.try_run (fun () ->
-    let ranges = surface_ranges surface
+    let ranges = surface_ranges buckets surface
     List.fold_left
       (fun _ pair ->
-        let (name, range) = pair
-        match HashMap.get name highlights with
-        | Some highlight -> Browser.highlight_add highlight range
-        | None -> ()
+        let (highlight, range) = pair
+        Browser.highlight_add highlight range
       )
       ()
       ranges
   )
 
-apply_name : String -> Highlights -> Unit
-let apply_name name highlights =
-  match HashMap.get name highlights with
-  | Some highlight ->
-    if Browser.highlight_size highlight == 0 then
-      Browser.highlight_delete name
-    else
-      Browser.highlight_register name highlight
-  | None -> Browser.highlight_delete name
+apply_bucket : String -> JsValue -> Unit
+let apply_bucket name highlight =
+  if Browser.highlight_size highlight == 0 then
+    Browser.highlight_delete name
+  else
+    Browser.highlight_register name highlight
+
+apply_buckets : Buckets -> Unit
+let apply_buckets buckets =
+  apply_bucket "flick-gh-comment" buckets.comment
+  apply_bucket "flick-gh-string" buckets.string
+  apply_bucket "flick-gh-constant" buckets.constant
+  apply_bucket "flick-gh-keyword" buckets.keyword
+  apply_bucket "flick-gh-operator" buckets.operator
+  apply_bucket "flick-gh-type" buckets.type_name
+  apply_bucket "flick-gh-function" buckets.function_name
+  apply_bucket "flick-gh-variable" buckets.variable
+  apply_bucket "flick-gh-member" buckets.member
+  apply_bucket "flick-gh-label" buckets.label
+  apply_bucket "flick-gh-placeholder" buckets.placeholder
+  apply_bucket "flick-gh-attribute" buckets.attribute
 
 apply : List Surface -> Unit
 let apply surfaces =
-  let highlights = create_highlights ()
-  List.fold_left (fun _ surface -> add_surface_ranges highlights surface) () surfaces
-  List.fold_left (fun _ name -> apply_name name highlights) () registry_names
+  let buckets = create_buckets ()
+  List.fold_left (fun _ surface -> add_surface_ranges buckets surface) () surfaces
+  apply_buckets buckets
