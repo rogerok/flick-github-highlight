@@ -1,0 +1,155 @@
+schema_version: 1
+
+rules:
+  - id: HL-01
+    version: 1
+    owner: "maintainers"
+    title: "Manifest V3 scope: one permissionless content script on github.com"
+    kind: invariant
+    required: true
+    severity_on_violation: high
+    applies_to:
+      paths:
+        - "extension/manifest.json"
+        - "extension/**"
+        - "scripts/check.py"
+    statement: "The extension ships a Manifest V3 manifest with exactly one content script matching only `https://github.com/*` and declares no permissions, host permissions, background worker, UI, storage or other privileged manifest surface."
+    rationale: "The extension reads Flick code GitHub already renders and computes highlights locally; any extra manifest access would contradict README.md and PRIVACY.md and widen Chrome's install warning."
+    contract_refs:
+      - ".sych/contracts/highlight-invariants.md"
+    acceptance:
+      evidence_kinds:
+        - source
+      criteria:
+        - "`extension/manifest.json` keeps `manifest_version: 3`, the current release version (also recorded in `package.json`), exactly one `content_scripts` entry with `matches` exactly `[\"https://github.com/*\"]`, `js` exactly `[\"flick-github-highlight.js\", \"start.js\"]`, `css` exactly `[\"highlight.css\"]`, and `run_at: document_idle`."
+        - "The manifest contains none of `permissions`, `host_permissions`, `optional_permissions`, `background`, `action`, `options_page`, `options_ui`, `storage`, `web_accessible_resources`, `devtools_page`, or `side_panel`."
+        - "The content script uses no `exclude_matches`, `all_frames`, `match_origin_as_fallback`, `match_about_blank`, or non-ISOLATED `world`."
+        - "`scripts/check.py` continues to reject any manifest deviation from these expectations."
+
+  - id: HL-02
+    version: 1
+    owner: "maintainers"
+    title: "No network, storage, telemetry or remote code"
+    kind: invariant
+    required: true
+    severity_on_violation: high
+    applies_to:
+      paths:
+        - "src/**"
+        - "extension/**"
+        - "scripts/check.py"
+        - "PRIVACY.md"
+    statement: "The shipped extension makes no network requests and uses no browser storage, privileged chrome APIs, remote code, eval or telemetry; only the declared github.com content script may run."
+    rationale: "PRIVACY.md promises no collection, storage or transfer, and the installed bundle must stay self-contained; scripts/check.py scans the compiled bundle, start.js and CSS for forbidden constructs."
+    contract_refs:
+      - ".sych/contracts/highlight-invariants.md"
+    acceptance:
+      evidence_kinds:
+        - source
+      criteria:
+        - "`src/**/*.fl`, `extension/start.js` and the compiled `dist/flick-github-highlight.js` contain no `fetch(`, `XMLHttpRequest`, `WebSocket`, `sendBeacon`, dynamic `import(`, `importScripts(`, `require(`, `eval(`, `new Function`/`Function(`, `chrome.storage`/`chrome.runtime`/`chrome.tabs`/`chrome.scripting`/`chrome.webRequest`, or absolute `http(s)://` URLs."
+        - "`extension/highlight.css` contains no `url(`, `@import` or `@font-face`."
+        - "`scripts/check.py` keeps scanning the shipped sources and bundle for these forbidden APIs."
+        - "The extension reads only DOM text GitHub already renders and reads no selection, clipboard, typed input, cookies, localStorage or other page data."
+
+  - id: HL-03
+    version: 1
+    owner: "maintainers"
+    title: "Paint with CSS Custom Highlight API only; never mutate the DOM"
+    kind: invariant
+    required: true
+    severity_on_violation: high
+    applies_to:
+      paths:
+        - "src/**"
+        - "extension/**"
+        - "scripts/check.py"
+    statement: "Highlighting reads the existing page DOM and registers only the extension's own `flick-gh-*` CSS Custom Highlight names; it must not add, remove, replace, wrap, restyle or otherwise mutate DOM nodes, attributes, text or HTML."
+    rationale: "README.md and PRIVACY.md promise highlighting without rewriting, wrapping or replacing GitHub's DOM; GitHub's React DOM, selection and text must stay intact."
+    contract_refs:
+      - ".sych/contracts/highlight-invariants.md"
+    acceptance:
+      evidence_kinds:
+        - source
+      criteria:
+        - "`src/Highlight.fl` registers only the fixed twelve `flick-gh-*` names in `registry_names`, and `src/Browser.fl`'s only DOM write is `CSS.highlights.set`/`delete` for those names."
+        - "The compiled bundle and `extension/start.js` contain no `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `appendChild`, `insertBefore`, `replaceChild`, `replaceChildren`, `setAttribute`, `removeAttribute`, `document.write`, or other DOM insertion, removal or wrapping calls."
+        - "`extension/highlight.css` only defines `::highlight(flick-gh-*)` rules using GitHub's `--color-prettylights-syntax-*` palette variables."
+
+  - id: HL-04
+    version: 1
+    owner: "maintainers"
+    title: "UTF-16 offsets and the .fl/flick surface scope"
+    kind: invariant
+    required: true
+    severity_on_violation: high
+    applies_to:
+      paths:
+        - "src/Lexer.fl"
+        - "src/Highlight.fl"
+        - "src/Surfaces.fl"
+        - "tests/**"
+    statement: "Lexer offsets, Range boundaries and size caps are UTF-16 code-unit counts matching DOM text nodes, and only `.fl` blobs, `.fl` diff files and Markdown fences tagged exactly `flick` are highlighted, skipping syntax-marked content and all other files, paths and hosts."
+    rationale: "DOM Range offsets count UTF-16 code units, so code-point or byte offsets would paint the wrong characters; README.md scopes highlighting to `.fl`/`flick` and excludes `.fln`, `.flick`, GitHub Enterprise, raw.githubusercontent.com and search pages."
+    contract_refs:
+      - ".sych/contracts/highlight-invariants.md"
+    acceptance:
+      evidence_kinds:
+        - source
+      criteria:
+        - "`src/Lexer.fl`, `src/Surfaces.fl` and `src/Highlight.fl` index strings by UTF-16 code units (`String.length`, `String.char_code_at`, DOM `Range` offsets), not by Unicode code points or bytes, and map every token through the per-text-node `Piece` offsets."
+        - "`src/Surfaces.fl` collects only plain Markdown `pre[lang=\"flick\"]` blocks, `.fl` blobs (path ending `.fl` and containing `/blob/`), legacy diffs marked `data-file-type=\".fl\"`, and current React diffs whose region label ends `.fl`; it skips any surface with syntax markup and returns nothing for `/search`."
+        - "`src/Surfaces.fl` keeps a 300000-UTF-16-unit per-surface cap and 600000-unit per-page budget; surfaces above them are skipped rather than truncated."
+
+  - id: HL-05
+    version: 1
+    owner: "maintainers"
+    title: "Extension logic stays in Flick; JavaScript is thin FFI and bootstrap"
+    kind: invariant
+    required: true
+    severity_on_violation: medium
+    applies_to:
+      paths:
+        - "src/**"
+        - "extension/start.js"
+        - "scripts/package.py"
+        - "scripts/check.py"
+        - "flick.toml"
+        - "package.json"
+    statement: "Extension behavior is implemented in Flick (`src/*.fl`); JavaScript is limited to thin inline-FFI bindings in `src/Browser.fl` and the minimal `extension/start.js` bootstrap that calls the compiled `main` once, and the toolchain stays pinned to Flick 0.4.0 and pnpm 12.16.1."
+    rationale: "AGENTS.md and README.md define the project as Flick-first; the lexer, surface detection, highlighting and scheduling have unit tests and belong in Flick, not in an expanding JavaScript layer."
+    contract_refs:
+      - ".sych/contracts/highlight-invariants.md"
+    acceptance:
+      evidence_kinds:
+        - source
+      criteria:
+        - "`extension/start.js` contains no highlighting or scanning logic and calls `FlickGitHubHighlight.main()` exactly once; `scripts/check.py` enforces this."
+        - "`src/Browser.fl` contains only thin inline-FFI wrappers for primitive DOM, Range, CSS Highlight, timer and MutationObserver APIs; lexing, surface selection, range mapping and refresh scheduling remain in the Flick modules `src/Lexer.fl`, `src/Surfaces.fl`, `src/Highlight.fl` and `src/Main.fl`."
+        - "`flick.toml` pins `std` and `js` to `0.4.0`; `package.json` pins the compiler and `@flick-lang/runtime` to `0.4.0` and `packageManager` to `pnpm@12.16.1`."
+
+  - id: HL-06
+    version: 1
+    owner: "maintainers"
+    title: "Release ZIP is autonomous, deterministic and has manifest.json at the root"
+    kind: invariant
+    required: true
+    severity_on_violation: medium
+    applies_to:
+      paths:
+        - "scripts/package.py"
+        - "scripts/check.py"
+        - "extension/**"
+        - "store/*.zip"
+        - "README.md"
+    statement: "The release package is a self-contained ZIP whose root contains `manifest.json` and exactly the allowlisted extension files, built deterministically by `scripts/package.py`; the `store/` copy must stay byte-identical to the build output."
+    rationale: "README.md Install requires `manifest.json` at the root of the unpacked folder/ZIP; the store ZIP is the owner-ready upload and scripts/check.py enforces the layout, byte equality, fixed timestamps and size bound."
+    contract_refs:
+      - ".sych/contracts/highlight-invariants.md"
+    acceptance:
+      evidence_kinds:
+        - source
+      criteria:
+        - "`scripts/package.py` stages only `manifest.json`, `flick-github-highlight.js`, `start.js`, `highlight.css`, the four icons, `LICENSE` and `THIRD_PARTY_NOTICES.md`; it writes a deterministic ZIP with sorted entries and timestamp `(2000,1,1,0,0,0)`, then copies the same bytes to `store/`."
+        - "`dist/extension/` and the ZIP contain `manifest.json` at the root and no extra or missing files; ZIP entries match `dist/extension/` byte-for-byte and `store/flick-github-highlight-<version>.zip` (with the manifest's current version) matches the build output."
+        - "The ZIP and extension stay standalone: loading or running them needs no network, remote import or runtime download (see HL-02)."
