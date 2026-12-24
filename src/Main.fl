@@ -8,16 +8,35 @@ import Browser
 import Highlight
 import Surfaces
 
-refresh : Unit -> Unit
-let refresh () =
-  Browser.try_run (fun () -> Highlight.apply (Surfaces.collect (Browser.pathname ())))
+refresh_debounce_ms : Int
+let refresh_debounce_ms = 150
 
-trigger : Unit -> Unit
-let trigger () = Browser.schedule_refresh 150 refresh
+refresh_max_wait_ms : Int
+let refresh_max_wait_ms = 500
+
+refresh_with : JsValue -> Bool -> Unit
+let refresh_with previous force =
+  Browser.try_run (fun () ->
+    let surfaces = Surfaces.collect (Browser.pathname ())
+    let unchanged =
+      if force then
+        false
+      else
+        match (Browser.cell_read previous : Option Surfaces.Snapshot) with
+        | Some prev -> Surfaces.same_snapshot prev surfaces
+        | None -> false
+    if not unchanged then
+      Highlight.apply surfaces
+      Browser.cell_write previous (Some (Surfaces.take_snapshot surfaces))
+  )
 
 @export "main"
 main : Unit -> Unit
 let main () =
   if Browser.highlight_supported () then
-    Browser.observe trigger
-    refresh ()
+    let previous = Browser.cell_new (None : Option Surfaces.Snapshot)
+    let refresh force = refresh_with previous force
+    let trigger force =
+      Browser.schedule_refresh refresh_debounce_ms refresh_max_wait_ms force refresh
+    Browser.observe Surfaces.mutation_selector trigger
+    refresh true

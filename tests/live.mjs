@@ -503,20 +503,11 @@ async function waitForBenchmarkState(page, expectedRows, expectedTotal, timeout 
   return stats;
 }
 
-/** Triggers one DOM mutation and times the debounced refresh that rebuilds highlights. */
+/** Triggers one forced refresh via turbo:load and times the debounced highlight rebuild. */
 async function measureBenchmarkRefresh(page, expectedRanges) {
   return page.evaluate(async (expected) => {
     const before = CSS.highlights.get('flick-gh-keyword');
-    let host = document.getElementById('flick-benchmark-probes');
-    if (!host) {
-      host = document.createElement('div');
-      host.id = 'flick-benchmark-probes';
-      host.style.display = 'none';
-      document.body.appendChild(host);
-    }
-    const probe = document.createElement('span');
-    probe.textContent = 'refresh-probe';
-    host.appendChild(probe);
+    window.dispatchEvent(new Event('turbo:load'));
     const started = performance.now();
     return await new Promise((resolve) => {
       const deadline = started + 30000;
@@ -639,7 +630,7 @@ async function runBenchmark(page) {
     );
   }
   metrics.benchmark = {
-    method: 'Visible synthetic .react-file-line rows on the live .fl blob page; each line has 4 tokens (let keyword, function name, operator, constant). One unmeasured warm-up refresh, then 5 refreshes timed in-page from the DOM mutation that schedules the extension scan to the replaced highlight registry (includes the 150 ms debounce).',
+    method: 'Visible synthetic .react-file-line rows on the live .fl blob page; each line has 4 tokens (let keyword, function name, operator, constant). One unmeasured warm-up refresh, then 5 refreshes timed in-page from the turbo:load event that schedules the extension scan to the replaced highlight registry (includes the 150 ms debounce).',
     repeats: BENCHMARK_REPEATS,
     sizes,
   };
@@ -1000,6 +991,7 @@ async function main() {
     await verifyPainted(page, 'rescan light', 'flick-gh-keyword', 'module', '--color-prettylights-syntax-keyword');
 
     await page.evaluate(() => {
+      window.__flickBeforeUnrelatedProbe = CSS.highlights.get('flick-gh-keyword');
       const probe = document.createElement('div');
       probe.id = 'flick-rescan-probe';
       probe.style.display = 'none';
@@ -1007,11 +999,19 @@ async function main() {
     });
     await page.waitForTimeout(650);
     const afterProbe = (await waitForStable(page, beforeTotal, 8000)).stats;
+    const probeSkippedRebuild = await page.evaluate(
+      () => CSS.highlights.get('flick-gh-keyword') === window.__flickBeforeUnrelatedProbe,
+    );
     check('rescan: unrelated DOM mutation keeps highlights valid and unduplicated', afterProbe.total === beforeTotal && afterProbe.invalid === 0 && afterProbe.collapsed === 0 && afterProbe.nonText === 0, JSON.stringify(afterProbe));
+    check('rescan: unrelated DOM mutation does not rebuild highlights', probeSkippedRebuild, probeSkippedRebuild ? 'highlight object unchanged' : 'highlight object was replaced');
     await page.evaluate(() => document.getElementById('flick-rescan-probe')?.remove());
     await page.waitForTimeout(500);
     const afterProbeRemoved = (await waitForStable(page, beforeTotal, 8000)).stats;
+    const probeRemovalSkippedRebuild = await page.evaluate(
+      () => CSS.highlights.get('flick-gh-keyword') === window.__flickBeforeUnrelatedProbe,
+    );
     check('rescan: removing the probe keeps highlights valid', afterProbeRemoved.total === beforeTotal && afterProbeRemoved.invalid === 0, JSON.stringify(afterProbeRemoved));
+    check('rescan: removing the unrelated probe does not rebuild highlights', probeRemovalSkippedRebuild, probeRemovalSkippedRebuild ? 'highlight object unchanged' : 'highlight object was replaced');
 
     // --- Idempotent rescan: turbo:load rebuilds the same registry and pixels ---
     const idemToken = await scrollToToken(page, 'flick-gh-keyword', 'module');

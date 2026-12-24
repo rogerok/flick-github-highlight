@@ -3,12 +3,17 @@ module SurfacesTest
 import Chunk
 import Lexer exposing (TokenKind(..), lex)
 import Surfaces exposing (
+  PieceOf,
   SplitItem,
+  SurfaceOf,
   UnifiedItem,
   clean_label,
   group_split_runs,
   group_unified_runs,
   is_fl_blob_path,
+  mutation_selector,
+  same_surfaces_by,
+  snapshot_surfaces_with,
 )
 import Test exposing (expect, to)
 
@@ -64,6 +69,21 @@ let build_many_split_hunks count =
     built = Chunk.append { item = i * 2 + 1; hunk = hunk; is_left = false } built
     i = i + 1
   Chunk.to_list built
+
+build_many_pieces : Int -> List (PieceOf Int)
+let build_many_pieces count =
+  let mut i = 0
+  let mut built = Chunk.empty
+  while i < count do
+    built = Chunk.append { node = i; start = i * 5; stop = i * 5 + 4 } built
+    i = i + 1
+  Chunk.to_list built
+
+same_opt_id : Option Int -> Int -> Bool
+let same_opt_id weak_id live_id =
+  match weak_id with
+  | Some id -> id == live_id
+  | None -> false
 
 suite "surfaces" {
   test "unified: empty input and hunk boundaries flush runs" {
@@ -307,5 +327,80 @@ suite "surfaces" {
     expect (List.length split_runs) |> to.equal 2000
     expect (List.head split_runs) |> to.equal (Some [0])
     expect (List.last split_runs) |> to.equal (Some [1999])
+  }
+
+  test "mutation_selector covers all Flick surface selectors" {
+    expect (String.contains "pre[lang=\"flick\"]" mutation_selector) |> to.equal true
+    expect (String.contains ".react-file-line" mutation_selector) |> to.equal true
+    expect (String.contains ".file.js-file" mutation_selector) |> to.equal true
+    expect (String.contains ".diff-text-inner" mutation_selector) |> to.equal true
+    expect (String.contains ".diff-text-cell" mutation_selector) |> to.equal true
+    expect (String.contains "td.blob-code" mutation_selector) |> to.equal true
+    expect (String.contains "[role=\"region\"][aria-labelledby]" mutation_selector) |> to.equal true
+  }
+
+  test "snapshot dirty-checking detects text, node identity, GC, and layout changes" {
+    let empty_snap : List (SurfaceOf (Option Int)) = []
+    let empty_cur : List (SurfaceOf Int) = []
+    expect (same_surfaces_by same_opt_id empty_snap empty_cur) |> to.equal true
+
+    let base : List (SurfaceOf Int) = [
+      {
+        text = "let x = 1\nlet y = 2"
+        pieces = [{ node = 10; start = 0; stop = 9 }, { node = 11; start = 10; stop = 19 }]
+      },
+    ]
+    let snap = snapshot_surfaces_with (fun id -> Some id) base
+    expect (same_surfaces_by same_opt_id snap base) |> to.equal true
+    expect (same_surfaces_by same_opt_id empty_snap base) |> to.equal false
+    expect (same_surfaces_by same_opt_id snap empty_cur) |> to.equal false
+
+    // Identical text and offsets, but second node replaced with a clone (different identity).
+    let cloned_node : List (SurfaceOf Int) = [
+      {
+        text = "let x = 1\nlet y = 2"
+        pieces = [{ node = 10; start = 0; stop = 9 }, { node = 99; start = 10; stop = 19 }]
+      },
+    ]
+    expect (same_surfaces_by same_opt_id snap cloned_node) |> to.equal false
+
+    // In-place text edit with same node identities.
+    let edited_text : List (SurfaceOf Int) = [
+      {
+        text = "let x = 2\nlet y = 2"
+        pieces = [{ node = 10; start = 0; stop = 9 }, { node = 11; start = 10; stop = 19 }]
+      },
+    ]
+    expect (same_surfaces_by same_opt_id snap edited_text) |> to.equal false
+
+    // Same combined text, but shifted piece boundaries / split nodes.
+    let shifted_bounds : List (SurfaceOf Int) = [
+      {
+        text = "let x = 1\nlet y = 2"
+        pieces = [{ node = 10; start = 0; stop = 8 }, { node = 11; start = 10; stop = 19 }]
+      },
+    ]
+    expect (same_surfaces_by same_opt_id snap shifted_bounds) |> to.equal false
+
+    let split_pieces : List (SurfaceOf Int) = [
+      {
+        text = "let x = 1\nlet y = 2"
+        pieces = [
+          { node = 10; start = 0; stop = 4 },
+          { node = 12; start = 4; stop = 9 },
+          { node = 11; start = 10; stop = 19 },
+        ]
+      },
+    ]
+    expect (same_surfaces_by same_opt_id snap split_pieces) |> to.equal false
+
+    // Simulated garbage-collected WeakRef (None) forces a rebuild.
+    let gc_snap = snapshot_surfaces_with (fun id -> if id == 11 then None else Some id) base
+    expect (same_surfaces_by same_opt_id gc_snap base) |> to.equal false
+
+    // Stress: 5000 pieces compare iteratively without stack overflow.
+    let large : List (SurfaceOf Int) = [{ text = "large"; pieces = build_many_pieces 5000 }]
+    let large_snap = snapshot_surfaces_with (fun id -> Some id) large
+    expect (same_surfaces_by same_opt_id large_snap large) |> to.equal true
   }
 }

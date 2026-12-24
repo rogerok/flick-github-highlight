@@ -5,23 +5,44 @@
 /// DOMs. Surfaces whose lines already contain GitHub syntax markup (`pl-*`),
 /// and non-`.fl` files, are skipped.
 module Surfaces exposing (
+  PieceOf,
+  SurfaceOf,
   Surface,
   Piece,
+  WeakNode,
+  Snapshot,
   UnifiedItem,
   SplitItem,
+  mutation_selector,
   is_fl_blob_path,
   clean_label,
   group_unified_runs,
   group_split_runs,
+  snapshot_surfaces_with,
+  same_surfaces_by,
+  take_snapshot,
+  same_snapshot,
   collect,
 )
 
 import Browser
 import Chunk
 
-type alias Piece = { node : JsValue; start : Int; stop : Int }
+type alias PieceOf a = { node : a; start : Int; stop : Int }
 
-type alias Surface = { text : String; pieces : List Piece }
+type alias Piece = PieceOf JsValue
+
+type alias SurfaceOf a = { text : String; pieces : List (PieceOf a) }
+
+type alias Surface = SurfaceOf JsValue
+
+type WeakNode = WeakNode JsValue
+
+type alias Snapshot = List (SurfaceOf WeakNode)
+
+mutation_selector : String
+let mutation_selector =
+  "pre[lang=\"flick\"], .react-file-line, .file.js-file, .diff-text-inner, .diff-text-cell, td.blob-code, [role=\"region\"][aria-labelledby]"
 
 max_surface_chars : Int
 let max_surface_chars = 300000
@@ -534,6 +555,55 @@ budget_surfaces : List Surface -> List Surface
 let budget_surfaces surfaces =
   let final = List.fold_left budget_step { total = 0; kept = Chunk.empty } surfaces
   Chunk.to_list final.kept
+
+same_list_by : (a -> b -> Bool) -> List a -> List b -> Bool
+let same_list_by eq xs ys =
+  let count = List.length xs
+  if count != List.length ys then
+    false
+  else
+    let mut idx = 0
+    let mut ok = true
+    while ok && idx < count do
+      match (List.get idx xs, List.get idx ys) with
+      | (Some x, Some y) -> if eq x y then idx = idx + 1 else ok = false
+      | _ -> ok = false
+    ok
+
+same_piece_by : (a -> b -> Bool) -> PieceOf a -> PieceOf b -> Bool
+let same_piece_by same_node prev cur =
+  prev.start == cur.start && prev.stop == cur.stop && same_node prev.node cur.node
+
+same_surface_by : (a -> b -> Bool) -> SurfaceOf a -> SurfaceOf b -> Bool
+let same_surface_by same_node prev cur =
+  prev.text == cur.text && same_list_by (same_piece_by same_node) prev.pieces cur.pieces
+
+same_surfaces_by : (a -> b -> Bool) -> List (SurfaceOf a) -> List (SurfaceOf b) -> Bool
+let same_surfaces_by same_node prev cur = same_list_by (same_surface_by same_node) prev cur
+
+snapshot_surfaces_with : (a -> b) -> List (SurfaceOf a) -> List (SurfaceOf b)
+let snapshot_surfaces_with wrap surfaces =
+  List.map
+    (fun surface -> {
+      text = surface.text
+      pieces =
+        List.map
+          (fun piece -> { node = wrap piece.node; start = piece.start; stop = piece.stop })
+          surface.pieces
+    })
+    surfaces
+
+take_snapshot : List Surface -> Snapshot
+let take_snapshot surfaces =
+  snapshot_surfaces_with (fun node -> WeakNode (Browser.weak_ref node)) surfaces
+
+same_weak_node : WeakNode -> JsValue -> Bool
+let same_weak_node weak_node node =
+  match weak_node with
+  | WeakNode ref -> Browser.weak_same ref node
+
+same_snapshot : Snapshot -> List Surface -> Bool
+let same_snapshot previous current = same_surfaces_by same_weak_node previous current
 
 collect : String -> List Surface
 let collect path =
