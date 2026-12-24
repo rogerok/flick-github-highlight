@@ -1,10 +1,20 @@
 /// Finds the Flick code GitHub shows as plain text and turns it into the
 /// text plus per-text-node offset pieces the lexer works on. Scans only
 /// known surfaces: fenced `flick` blocks, `.fl` blob and blame lines, and
-/// `.fl` file diffs in the legacy and the current commit-diff DOM. Surfaces
-/// whose lines already contain GitHub syntax markup (`pl-*`), and non-`.fl`
-/// files, are skipped.
-module Surfaces exposing (Surface, Piece, collect)
+/// `.fl` file diffs (unified and split) in the legacy and current React diff
+/// DOMs. Surfaces whose lines already contain GitHub syntax markup (`pl-*`),
+/// and non-`.fl` files, are skipped.
+module Surfaces exposing (
+  Surface,
+  Piece,
+  UnifiedItem,
+  SplitItem,
+  is_fl_blob_path,
+  clean_label,
+  group_unified_runs,
+  group_split_runs,
+  collect,
+)
 
 import Browser
 import Chunk
@@ -84,7 +94,7 @@ let rec append_text_nodes draft node =
 
 surface_of_draft : Draft -> Option Surface
 let surface_of_draft draft =
-  if draft.overflow || draft.offset == 0 then
+  if draft.overflow || draft.offset == 0 || Chunk.size draft.pieces == 0 then
     None
   else
     let text = String.join "" (Chunk.to_list draft.chunks)
@@ -164,7 +174,101 @@ let blob_surfaces path =
 // Diffs. The legacy diff DOM wraps each .fl file in .file.js-file with
 // data-file-type=".fl"; rows are td.blob-code.js-file-line cells.
 // The current React commit diff wraps each file in a labelled region; lines
-// are .diff-text-inner divs.
+// are .diff-text-inner divs. Both support unified and split (?diff=split)
+// layouts using pure O(N) Chunk-backed run grouping.
+
+type alias UnifiedItem a = { item : a; hunk : String; side : Int }
+
+type alias UnifiedWalk a = {
+  current : Chunk.Chunk a
+  previous : Int
+  hunk : String
+  runs : Chunk.Chunk (Chunk.Chunk a)
+}
+
+walk_unified : UnifiedWalk a -> UnifiedItem a -> UnifiedWalk a
+let walk_unified walk entry =
+  let same_hunk = walk.hunk == entry.hunk
+  let side_switch = entry.side != 0 && walk.previous != 0 && entry.side != walk.previous
+  let leaving_deletion = walk.previous == -1 && entry.side == 0
+  if Chunk.size walk.current > 0 && (not same_hunk || side_switch || leaving_deletion) then
+    ({
+      current = Chunk.from_list [entry.item]
+      previous = entry.side
+      hunk = entry.hunk
+      runs = Chunk.append walk.current walk.runs
+    })
+  else
+    ({
+      ...walk
+      current = Chunk.append entry.item walk.current
+      previous = (if entry.side != 0 then entry.side else walk.previous)
+      hunk = entry.hunk
+    })
+
+group_unified_runs : List (UnifiedItem a) -> List (List a)
+let group_unified_runs items =
+  let start = { current = Chunk.empty; previous = 0; hunk = ""; runs = Chunk.empty }
+  let walk = List.fold_left walk_unified start items
+  let runs = if Chunk.size walk.current > 0 then Chunk.append walk.current walk.runs else walk.runs
+  Chunk.to_list runs |> List.map Chunk.to_list
+
+type alias SplitItem a = { item : a; hunk : String; is_left : Bool }
+
+type alias SplitWalk a = {
+  left : Chunk.Chunk a
+  right : Chunk.Chunk a
+  hunk : String
+  runs : Chunk.Chunk (Chunk.Chunk a)
+}
+
+flush_split_walk : SplitWalk a -> Chunk.Chunk (Chunk.Chunk a)
+let flush_split_walk walk =
+  let with_left = if Chunk.size walk.left > 0 then Chunk.append walk.left walk.runs else walk.runs
+  if Chunk.size walk.right > 0 then Chunk.append walk.right with_left else with_left
+
+walk_split : SplitWalk a -> SplitItem a -> SplitWalk a
+let walk_split walk entry =
+  let same_hunk = walk.hunk == entry.hunk
+  let has_buffered = Chunk.size walk.left > 0 || Chunk.size walk.right > 0
+  if has_buffered && not same_hunk then
+    let runs = flush_split_walk walk
+    if entry.is_left then
+      ({
+        left = Chunk.from_list [entry.item]
+        right = Chunk.empty
+        hunk = entry.hunk
+        runs = runs
+      })
+    else
+      ({
+        left = Chunk.empty
+        right = Chunk.from_list [entry.item]
+        hunk = entry.hunk
+        runs = runs
+      })
+  else if entry.is_left then
+    ({
+      ...walk
+      left = Chunk.append entry.item walk.left
+      hunk = entry.hunk
+    })
+  else
+    ({
+      ...walk
+      right = Chunk.append entry.item walk.right
+      hunk = entry.hunk
+    })
+
+group_split_runs : List (SplitItem a) -> List (List a)
+let group_split_runs items =
+  let start = { left = Chunk.empty; right = Chunk.empty; hunk = ""; runs = Chunk.empty }
+  let walk = List.fold_left walk_split start items
+  let runs = flush_split_walk walk
+  Chunk.to_list runs |> List.map Chunk.to_list
+
+runs_to_surfaces : List (List JsValue) -> List Surface
+let runs_to_surfaces runs = List.flat_map (fun run -> keep_sized (surface_of_lines run)) runs
 
 cell_content : JsValue -> JsValue
 let cell_content cell = Browser.query_first "span.blob-code-inner" cell |> Option.with_default cell
@@ -189,60 +293,78 @@ let legacy_is_fl container =
       | None -> false
     )
 
-type alias LegacyEntry = { line : JsValue; hunk : String; side : Int }
+is_legacy_split : JsValue -> Bool
+let is_legacy_split container =
+  match Browser.query_first "table.file-diff-split, td[data-split-side]" container with
+  | Some _ -> true
+  | None -> false
 
-type alias DiffWalk = {
-  current : Chunk.Chunk JsValue
-  previous : Int
-  hunk : String
-  runs : List (Chunk.Chunk JsValue)
+type alias LegacySplitAcc = {
+  items : Chunk.Chunk (SplitItem JsValue)
+  next_left : Bool
+  prev_hunk : String
 }
 
-walk_entry : DiffWalk -> LegacyEntry -> DiffWalk
-let walk_entry walk entry =
-  let same_hunk = walk.hunk == entry.hunk
-  let side_switch = entry.side != 0 && walk.previous != 0 && entry.side != walk.previous
-  if Chunk.size walk.current > 0 && (not same_hunk || side_switch) then
-    ({
-      ...walk
-      current = Chunk.from_list [entry.line]
-      previous = entry.side
-      hunk = entry.hunk
-      runs = List.append walk.runs [walk.current]
-    })
-  else
-    ({
-      ...walk
-      current = Chunk.append entry.line walk.current
-      previous = (if entry.side != 0 then entry.side else walk.previous)
-      hunk = entry.hunk
-    })
+legacy_split_items : List (JsValue, JsValue) -> List (SplitItem JsValue)
+let legacy_split_items paired =
+  let final =
+    List.fold_left
+      (fun acc pair ->
+        let (cell, line) = pair
+        let hunk = Browser.closest_attr "tr" "data-hunk" cell |> Option.with_default ""
+        let side = cell_side cell
+        let (is_left, next_left) =
+          match Browser.attribute "data-split-side" cell with
+          | Some "left" -> (true, true)
+          | Some "right" -> (false, true)
+          | _ ->
+            if side == -1 then
+              (true, true)
+            else if side == 1 then
+              (false, true)
+            else
+              let col_left = if hunk != acc.prev_hunk then true else acc.next_left
+              (col_left, not col_left)
+        {
+          items = Chunk.append { item = line; hunk = hunk; is_left = is_left } acc.items
+          next_left = next_left
+          prev_hunk = hunk
+        }
+      )
+      { items = Chunk.empty; next_left = true; prev_hunk = "" }
+      paired
+  Chunk.to_list final.items
 
 legacy_file_surfaces : JsValue -> List Surface
 let legacy_file_surfaces container =
-  let cells = Browser.query_all_in "td.blob-code.js-file-line" container
-  let entries =
-    List.map
-      (fun cell -> {
-        line = cell_content cell
-        hunk = (Browser.closest_attr "tr" "data-hunk" cell |> Option.with_default "")
-        side = cell_side cell
-      })
-      cells
-  if List.is_empty entries || List.any (fun entry -> line_has_syntax entry.line) entries then
-    []
-  else
-    let start = { current = Chunk.empty; previous = 0; hunk = ""; runs = [] }
-    let walk = List.fold_left walk_entry start entries
-    let runs =
-      if Chunk.size walk.current > 0 then List.append walk.runs [walk.current] else walk.runs
-    List.flat_map
-      (fun run ->
-        match surface_of_lines (Chunk.to_list run) with
-        | Some surface -> keep_sized (Some surface)
-        | None -> []
+  let paired = [
+    for cell <- Browser.query_all_in "td.blob-code.js-file-line" container if not (Browser.has_class
+      "blob-code-empty"
+      cell) yield (cell, cell_content cell),
+  ]
+  if List.is_empty paired
+    || List.any
+      (fun pair ->
+        let (_, line) = pair
+        line_has_syntax line
       )
-      runs
+      paired then
+    []
+  else if is_legacy_split container then
+    runs_to_surfaces (group_split_runs (legacy_split_items paired))
+  else
+    let items =
+      List.map
+        (fun pair ->
+          let (cell, line) = pair
+          {
+            item = line
+            hunk = (Browser.closest_attr "tr" "data-hunk" cell |> Option.with_default "")
+            side = cell_side cell
+          }
+        )
+        paired
+    runs_to_surfaces (group_unified_runs items)
 
 legacy_diff_surfaces : Unit -> List Surface
 let legacy_diff_surfaces () =
@@ -258,21 +380,20 @@ let clean_label label =
 
 // The React diff DOM exposes each line as a .diff-text-inner inside a code
 // wrapper: code.addition / code.deletion for changed sides, plain code for
-// context. Hunk headers are code.diff-text-cell.hunk and muted lines carry
-// color-fg-muted. Walk elements in document order and flush at each hunk
-// header and side switch, like the legacy diff walk.
-
-type alias NewWalk = {
-  current : Chunk.Chunk JsValue
-  previous : Int
-  runs : List (Chunk.Chunk JsValue)
-}
+// context. Hunk headers are .diff-text-cell.hunk and muted lines carry
+// color-fg-muted. Unified diffs have no .left-side-diff-cell cells; split
+// diffs separate left (.left-side-diff-cell) and right (.right-side-diff-cell)
+// columns per hunk.
 
 closest_hunk_header : JsValue -> Bool
 let closest_hunk_header element =
   match Browser.closest ".diff-text-cell.hunk" element with
   | Some _ -> true
   | None -> false
+
+is_new_hunk_header : JsValue -> Bool
+let is_new_hunk_header element =
+  Browser.has_class "diff-text-cell" element && Browser.has_class "hunk" element
 
 new_line_element : JsValue -> Bool
 let new_line_element element =
@@ -291,42 +412,67 @@ let new_line_side line =
       | None -> 0
     )
 
-flush_new_run : NewWalk -> NewWalk
-let flush_new_run walk =
-  if Chunk.size walk.current == 0 then
-    ({ ...walk; previous = 0 })
-  else
-    ({
-      current = Chunk.empty
-      previous = 0
-      runs = List.append walk.runs [walk.current]
-    })
+is_new_split : JsValue -> Bool
+let is_new_split region =
+  match Browser.query_first ".left-side-diff-cell" region with
+  | Some _ -> true
+  | None -> false
 
-walk_new_line : NewWalk -> JsValue -> NewWalk
-let walk_new_line walk line =
-  let side = new_line_side line
-  let side_switch = side != 0 && walk.previous != 0 && side != walk.previous
-  if Chunk.size walk.current > 0 && side_switch then
-    ({
-      current = Chunk.from_list [line]
-      previous = side
-      runs = List.append walk.runs [walk.current]
-    })
-  else
-    ({
-      ...walk
-      current = Chunk.append line walk.current
-      previous = (if side != 0 then side else walk.previous)
-    })
+// Left split-diff cells carry .left-side-diff-cell; .right-side-diff-cell
+// (and any unrecognized fallback cell) route to the right column.
+new_line_is_left : JsValue -> Bool
+let new_line_is_left element =
+  match Browser.closest ".left-side-diff-cell" element with
+  | Some _ -> true
+  | None -> false
 
-walk_new_element : NewWalk -> JsValue -> NewWalk
-let walk_new_element walk element =
-  if Browser.has_class "diff-text-cell" element then
-    flush_new_run walk
-  else if new_line_element element then
-    walk_new_line walk element
-  else
-    walk
+type alias NewUnifiedAcc = { items : Chunk.Chunk (UnifiedItem JsValue); hunk : Int }
+
+new_unified_items : List JsValue -> List (UnifiedItem JsValue)
+let new_unified_items elements =
+  let final =
+    List.fold_left
+      (fun acc element ->
+        if is_new_hunk_header element then
+          ({ ...acc; hunk = acc.hunk + 1 })
+        else if new_line_element element then
+          ({
+            ...acc
+            items =
+              Chunk.append
+                { item = element; hunk = show acc.hunk; side = new_line_side element }
+                acc.items
+          })
+        else
+          acc
+      )
+      { items = Chunk.empty; hunk = 0 }
+      elements
+  Chunk.to_list final.items
+
+type alias NewSplitAcc = { items : Chunk.Chunk (SplitItem JsValue); hunk : Int }
+
+new_split_items : List JsValue -> List (SplitItem JsValue)
+let new_split_items elements =
+  let final =
+    List.fold_left
+      (fun acc element ->
+        if is_new_hunk_header element then
+          ({ ...acc; hunk = acc.hunk + 1 })
+        else if new_line_element element then
+          ({
+            ...acc
+            items =
+              Chunk.append
+                { item = element; hunk = show acc.hunk; is_left = new_line_is_left element }
+                acc.items
+          })
+        else
+          acc
+      )
+      { items = Chunk.empty; hunk = 0 }
+      elements
+  Chunk.to_list final.items
 
 region_label : JsValue -> String
 let region_label region =
@@ -360,16 +506,10 @@ let new_region_surfaces region =
     let lines = List.filter new_line_element elements
     if List.is_empty lines || List.any line_has_syntax lines then
       []
+    else if is_new_split region then
+      runs_to_surfaces (group_split_runs (new_split_items elements))
     else
-      let start = { current = Chunk.empty; previous = 0; runs = [] }
-      let walk = flush_new_run (List.fold_left walk_new_element start elements)
-      List.flat_map
-        (fun run ->
-          match surface_of_lines (Chunk.to_list run) with
-          | Some surface -> keep_sized (Some surface)
-          | None -> []
-        )
-        walk.runs
+      runs_to_surfaces (group_unified_runs (new_unified_items elements))
 
 new_diff_surfaces : Unit -> List Surface
 let new_diff_surfaces () =
