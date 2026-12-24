@@ -40,9 +40,38 @@ type WeakNode = WeakNode JsValue
 
 type alias Snapshot = List (SurfaceOf WeakNode)
 
+markdown_selector : String
+let markdown_selector = "pre[lang=\"flick\"]"
+
+blob_line_selector : String
+let blob_line_selector = ".react-file-line"
+
+legacy_file_selector : String
+let legacy_file_selector = ".file.js-file"
+
+legacy_cell_selector : String
+let legacy_cell_selector = "td.blob-code"
+
+react_region_selector : String
+let react_region_selector = "[role=\"region\"][aria-labelledby]"
+
+react_line_selector : String
+let react_line_selector = ".diff-text-inner"
+
+react_cell_selector : String
+let react_cell_selector = ".diff-text-cell"
+
 mutation_selector : String
 let mutation_selector =
-  "pre[lang=\"flick\"], .react-file-line, .file.js-file, .diff-text-inner, .diff-text-cell, td.blob-code, [role=\"region\"][aria-labelledby]"
+  String.join ", " [
+    markdown_selector,
+    blob_line_selector,
+    legacy_file_selector,
+    react_line_selector,
+    react_cell_selector,
+    legacy_cell_selector,
+    react_region_selector,
+  ]
 
 max_surface_chars : Int
 let max_surface_chars = 300000
@@ -165,13 +194,13 @@ let keep_sized maybe_surface =
 
 plain_markdown : JsValue -> Bool
 let plain_markdown pre =
-  match Browser.query_first ":not(code):not(br)" pre with
+  match Browser.query_first ":not(code)" pre with
   | Some _ -> false
   | None -> true
 
 markdown_surfaces : Unit -> List Surface
 let markdown_surfaces () =
-  Browser.query_all "pre[lang=\"flick\"]"
+  Browser.query_all markdown_selector
   |> List.filter plain_markdown
   |> List.flat_map (fun pre -> keep_sized (surface_of_container pre))
 
@@ -184,7 +213,7 @@ let is_fl_blob_path path =
 blob_surfaces : String -> List Surface
 let blob_surfaces path =
   if is_fl_blob_path path then
-    let lines = Browser.query_all ".react-file-line"
+    let lines = Browser.query_all blob_line_selector
     if List.is_empty lines || List.any line_has_syntax lines then
       []
     else
@@ -359,7 +388,7 @@ let legacy_split_items paired =
 legacy_file_surfaces : JsValue -> List Surface
 let legacy_file_surfaces container =
   let paired = [
-    for cell <- Browser.query_all_in "td.blob-code.js-file-line" container if not (Browser.has_class
+    for cell <- Browser.query_all_in (legacy_cell_selector ++ ".js-file-line") container if not (Browser.has_class
       "blob-code-empty"
       cell) yield (cell, cell_content cell),
   ]
@@ -389,7 +418,7 @@ let legacy_file_surfaces container =
 
 legacy_diff_surfaces : Unit -> List Surface
 let legacy_diff_surfaces () =
-  Browser.query_all ".file.js-file"
+  Browser.query_all legacy_file_selector
   |> List.filter legacy_is_fl
   |> List.flat_map legacy_file_surfaces
 
@@ -523,7 +552,8 @@ let new_region_surfaces region =
   if not (String.ends_with ".fl" label) then
     []
   else
-    let elements = Browser.query_all_in ".diff-text-cell.hunk, .diff-text-inner" region
+    let elements =
+      Browser.query_all_in (react_cell_selector ++ ".hunk, " ++ react_line_selector) region
     let lines = List.filter new_line_element elements
     if List.is_empty lines || List.any line_has_syntax lines then
       []
@@ -534,7 +564,7 @@ let new_region_surfaces region =
 
 new_diff_surfaces : Unit -> List Surface
 let new_diff_surfaces () =
-  Browser.query_all "[role=\"region\"][aria-labelledby]"
+  Browser.query_all react_region_selector
   |> List.flat_map new_region_surfaces
 
 // Whole-page budget so a pathological page cannot stall the content script.

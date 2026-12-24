@@ -124,36 +124,16 @@ foreign pure cell_read from inline "cell => cell.value"
 cell_write : JsValue -> a -> Unit
 foreign pure cell_write from inline "(cell, value) => { cell.value = Object.freeze(value); }"
 
-// Scheduling and change observation.
+// Primitives for timing and change observation.
 
-schedule_refresh : Int -> Int -> Bool -> (Bool -> Unit) -> Unit
-foreign pure schedule_refresh from inline """
-  (debounce, maxWait, force, action) => {
-    const state =
-      window.__flickGitHubHighlightState ||
-      (window.__flickGitHubHighlightState = { timer: null, deadline: 0, targetTime: 0, force: false });
-    const now = Date.now();
-    state.force = state.force || force;
-    if (state.timer === null) {
-      state.deadline = now + maxWait;
-    }
-    if (state.timer !== null && state.targetTime >= state.deadline) {
-      return;
-    }
-    const targetTime = Math.min(now + debounce, state.deadline);
-    const delay = Math.max(0, targetTime - now);
-    clearTimeout(state.timer);
-    state.targetTime = targetTime;
-    state.timer = setTimeout(() => {
-      const forced = state.force;
-      state.timer = null;
-      state.deadline = 0;
-      state.targetTime = 0;
-      state.force = false;
-      action(forced);
-    }, delay);
-  }
-  """
+now_ms : Unit -> Float
+foreign pure now_ms from inline "() => Date.now()"
+
+set_timeout : Float -> (Unit -> Unit) -> JsValue
+foreign pure set_timeout from inline "(millis, action) => setTimeout(() => action(), millis)"
+
+clear_timeout : JsValue -> Unit
+foreign pure clear_timeout from inline "(handle) => { clearTimeout(handle); }"
 
 observe : String -> (Bool -> Unit) -> Unit
 foreign pure observe from inline """

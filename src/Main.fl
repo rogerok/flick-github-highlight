@@ -1,18 +1,74 @@
 /// Content-script entry point: scan the current GitHub page, highlight every
-/// plain-text Flick surface, and rescan (debounced) whenever the DOM or the
-/// SPA route changes. Rescanning recomputes ranges from the live DOM, so
-/// React re-renders and navigation drop stale ranges automatically.
-module Main exposing (main)
+/// plain-text Flick surface, and rescan (debounced with a maxWait cap)
+/// whenever a relevant DOM subtree or SPA route changes. Rescanning skips work
+/// via WeakRef dirty-checking when text nodes and contents are unchanged.
+module Main exposing (
+  RefreshPlan,
+  ScheduleAction(..),
+  refresh_debounce_ms,
+  refresh_max_wait_ms,
+  idle_plan,
+  plan_refresh,
+  main,
+)
 
 import Browser
 import Highlight
 import Surfaces
 
-refresh_debounce_ms : Int
-let refresh_debounce_ms = 150
+type alias RefreshPlan a = {
+  timer : Option a
+  deadline : Float
+  target_time : Float
+  force : Bool
+}
 
-refresh_max_wait_ms : Int
-let refresh_max_wait_ms = 500
+type ScheduleAction a =
+  | KeepTimer (RefreshPlan a)
+  | Reschedule { cancel : Option a; delay : Float; next : RefreshPlan a }
+
+refresh_debounce_ms : Float
+let refresh_debounce_ms = 150.0
+
+refresh_max_wait_ms : Float
+let refresh_max_wait_ms = 500.0
+
+idle_plan : RefreshPlan a
+let idle_plan = { timer = None; deadline = 0.0; target_time = 0.0; force = false }
+
+plan_refresh : Float -> Float -> Float -> Bool -> RefreshPlan a -> ScheduleAction a
+let plan_refresh now debounce max_wait force state =
+  let next_force = state.force || force
+  match state.timer with
+  | Some _ ->
+    if state.target_time >= state.deadline then
+      KeepTimer { ...state; force = next_force }
+    else
+      let desired = now + debounce
+      let target_time = if desired < state.deadline then desired else state.deadline
+      let raw_delay = target_time - now
+      let delay = if raw_delay > 0.0 then raw_delay else 0.0
+      Reschedule {
+        cancel = state.timer
+        delay = delay
+        next = {
+          timer = None
+          deadline = state.deadline
+          target_time = target_time
+          force = next_force
+        }
+      }
+  | None ->
+    let deadline = now + max_wait
+    let desired = now + debounce
+    let target_time = if desired < deadline then desired else deadline
+    let raw_delay = target_time - now
+    let delay = if raw_delay > 0.0 then raw_delay else 0.0
+    Reschedule {
+      cancel = None
+      delay = delay
+      next = { timer = None; deadline = deadline; target_time = target_time; force = next_force }
+    }
 
 refresh_with : JsValue -> Bool -> Unit
 let refresh_with previous force =
@@ -30,13 +86,32 @@ let refresh_with previous force =
       Browser.cell_write previous (Some (Surfaces.take_snapshot surfaces))
   )
 
+schedule_with : JsValue -> (Bool -> Unit) -> Bool -> Unit
+let schedule_with plan_cell run force =
+  let current : RefreshPlan JsValue = Browser.cell_read plan_cell
+  match plan_refresh (Browser.now_ms ()) refresh_debounce_ms refresh_max_wait_ms force current with
+  | KeepTimer updated -> Browser.cell_write plan_cell updated
+  | Reschedule req ->
+    (
+      match req.cancel with
+      | Some old_handle -> Browser.clear_timeout old_handle
+      | None -> ()
+    )
+    let handle =
+      Browser.set_timeout req.delay (fun () ->
+        let pending : RefreshPlan JsValue = Browser.cell_read plan_cell
+        Browser.cell_write plan_cell (idle_plan : RefreshPlan JsValue)
+        run pending.force
+      )
+    Browser.cell_write plan_cell ({ ...req.next; timer = Some handle })
+
 @export "main"
 main : Unit -> Unit
 let main () =
   if Browser.highlight_supported () then
     let previous = Browser.cell_new (None : Option Surfaces.Snapshot)
+    let plan_cell = Browser.cell_new (idle_plan : RefreshPlan JsValue)
     let refresh force = refresh_with previous force
-    let trigger force =
-      Browser.schedule_refresh refresh_debounce_ms refresh_max_wait_ms force refresh
+    let trigger force = schedule_with plan_cell refresh force
     Browser.observe Surfaces.mutation_selector trigger
     refresh true
