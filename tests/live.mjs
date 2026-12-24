@@ -912,7 +912,7 @@ async function main() {
     let surfaces = await surfaceCheck(page, 'blob');
     check('blob: every highlight range is inside a .fl code line', surfaces.outside === 0 && surfaces.total === stats.total, JSON.stringify(surfaces));
     let overlaps = await overlapCheck(page);
-    check('blob: highlight ranges do not overlap', overlaps.overlaps === 0, JSON.stringify(overlaps));
+    check('blob: highlight ranges do not overlap', overlaps.overlaps === 0 && overlaps.multiNode === 0, JSON.stringify(overlaps));
 
     // Paint checks in light theme, then the light store screenshot.
     await verifyPainted(page, 'blob light', 'flick-gh-keyword', 'module', '--color-prettylights-syntax-keyword');
@@ -1356,7 +1356,7 @@ async function main() {
     surfaces = await surfaceCheck(page, 'markdown');
     check('markdown: every range is inside pre[lang=flick]', surfaces.outside === 0 && surfaces.total === stats.total, JSON.stringify(surfaces));
     overlaps = await overlapCheck(page);
-    check('markdown: highlight ranges do not overlap', overlaps.overlaps === 0, JSON.stringify(overlaps));
+    check('markdown: highlight ranges do not overlap', overlaps.overlaps === 0 && overlaps.multiNode === 0, JSON.stringify(overlaps));
     await verifyPainted(page, 'markdown light', 'flick-gh-keyword', 'module', '--color-prettylights-syntax-keyword');
     await verifyPainted(page, 'markdown light', 'flick-gh-string', '"Flick"', '--color-prettylights-syntax-string');
     await page.evaluate(() => {
@@ -1392,7 +1392,7 @@ async function main() {
     surfaces = await surfaceCheck(page, 'diff');
     check('PR files: every range is inside a .fl file diff', surfaces.outside === 0 && surfaces.total === pr.stats.total, JSON.stringify(surfaces));
     overlaps = await overlapCheck(page);
-    check('PR files: highlight ranges do not overlap', overlaps.overlaps === 0, JSON.stringify(overlaps));
+    check('PR files: highlight ranges do not overlap', overlaps.overlaps === 0 && overlaps.multiNode === 0, JSON.stringify(overlaps));
     const prDom = await page.evaluate(() => {
       const flFiles = Array.from(document.querySelectorAll('.file.js-file[data-file-type=".fl"]'));
       const otherFiles = Array.from(document.querySelectorAll('.file.js-file')).filter((file) => file.getAttribute('data-file-type') !== '.fl');
@@ -1470,7 +1470,7 @@ async function main() {
     surfaces = await surfaceCheck(page, 'diff');
     check('commit: every range is inside a .fl file diff', surfaces.outside === 0 && surfaces.total === commit.stats.total, JSON.stringify(surfaces));
     overlaps = await overlapCheck(page);
-    check('commit: highlight ranges do not overlap', overlaps.overlaps === 0, JSON.stringify(overlaps));
+    check('commit: highlight ranges do not overlap', overlaps.overlaps === 0 && overlaps.multiNode === 0, JSON.stringify(overlaps));
     const commitDom = await page.evaluate(() => {
       const flRanges = (() => {
         let count = 0;
@@ -1574,13 +1574,17 @@ async function main() {
 
     const cOpen = await testRowRanges(page, 'c-open');
     const cHidden = await testRowRanges(page, 'c-hidden');
-    const cComment = (cOpen.ranges || []).find(
-      (range) => range.name === 'flick-gh-comment' && range.startRow === 'c-open' && range.endRow === 'c-hidden' && range.startOffset === 0,
+    const cOpenComment = (cOpen.ranges || []).find(
+      (range) => range.name === 'flick-gh-comment' && range.startRow === 'c-open' && range.endRow === 'c-open' && range.startOffset === 0 && range.endOffset === cOpen.text.length,
+    );
+    const cHiddenComment = (cHidden.ranges || []).find(
+      (range) => range.name === 'flick-gh-comment' && range.startRow === 'c-hidden' && range.endRow === 'c-hidden' && range.startOffset === 0 && range.endOffset === cHidden.text.length,
     );
     const cHiddenKeyword = (cHidden.ranges || []).find((range) => range.name === 'flick-gh-keyword' && range.startRow === 'c-hidden');
+    const cCrossRow = [...(cOpen.ranges || []), ...(cHidden.ranges || [])].some((range) => range.startRow !== range.endRow);
     check(
       'diff regression: a block comment continues across added lines in one hunk and side',
-      Boolean(cComment) && !cHiddenKeyword,
+      Boolean(cOpenComment) && Boolean(cHiddenComment) && !cHiddenKeyword && !cCrossRow,
       JSON.stringify({ open: cOpen.ranges, hidden: cHidden.ranges }),
     );
 
@@ -1600,13 +1604,22 @@ async function main() {
 
     const eAdjacent = await testRowRanges(page, 'e-adjacent');
     const eAdjOwn = (eAdjacent.ranges || []).filter((range) => range.startRow === 'e-adjacent');
-    const eString = eAdjOwn.find(
+    const eAdjStringHead = eAdjOwn.find(
       (range) =>
         range.name === 'flick-gh-string' &&
-        range.text === '"hello world"' &&
+        range.text === '"hell' &&
         range.startNode === 0 &&
+        range.endNode === 0 &&
         range.startOffset === 17 &&
+        range.endOffset === 22,
+    );
+    const eAdjStringTail = eAdjOwn.find(
+      (range) =>
+        range.name === 'flick-gh-string' &&
+        range.text === 'o world"' &&
+        range.startNode === 1 &&
         range.endNode === 1 &&
+        range.startOffset === 0 &&
         range.endOffset === 8,
     );
     const eKeyword = eAdjOwn.find(
@@ -1614,12 +1627,14 @@ async function main() {
         range.name === 'flick-gh-keyword' &&
         range.text === 'let' &&
         range.startNode === 0 &&
+        range.endNode === 0 &&
         range.startOffset === 0 &&
         range.endOffset === 3,
     );
+    const eCrossNode = eAdjOwn.some((range) => range.startNode !== range.endNode || range.startRow !== range.endRow);
     check(
-      'diff regression: adjacent text nodes keep exact multi-node string offsets',
-      Boolean(eString) && Boolean(eKeyword) && eAdjOwn.length === 4,
+      'diff regression: adjacent text nodes emit exact per-node string ranges',
+      Boolean(eAdjStringHead) && Boolean(eAdjStringTail) && Boolean(eKeyword) && !eCrossNode && eAdjOwn.length === 5,
       JSON.stringify({ text: eAdjacent.text, nodes: eAdjacent.nodeTexts, ranges: eAdjOwn }),
     );
 

@@ -520,7 +520,7 @@ async function testBlob(send, context) {
     JSON.stringify(surfaces),
   );
   const overlaps = await overlapCheck(send, context);
-  check('blob: highlight ranges do not overlap', overlaps.overlaps === 0, JSON.stringify(overlaps));
+  check('blob: highlight ranges do not overlap', overlaps.overlaps === 0 && overlaps.multiNode === 0, JSON.stringify(overlaps));
 
   await verifyPainted(send, context, 'blob', 'flick-gh-keyword', 'module', '--color-prettylights-syntax-keyword');
   await verifyPainted(send, context, 'blob', 'flick-gh-string', '"empty"', '--color-prettylights-syntax-string');
@@ -729,7 +729,7 @@ async function testReadme(send, context) {
     JSON.stringify(surfaces),
   );
   const overlaps = await overlapCheck(send, context);
-  check('markdown: highlight ranges do not overlap', overlaps.overlaps === 0, JSON.stringify(overlaps));
+  check('markdown: highlight ranges do not overlap', overlaps.overlaps === 0 && overlaps.multiNode === 0, JSON.stringify(overlaps));
   await verifyPainted(
     send,
     context,
@@ -801,7 +801,7 @@ async function testPullRequest(send, context) {
     JSON.stringify(surfaces),
   );
   const overlaps = await overlapCheck(send, context);
-  check('PR files: highlight ranges do not overlap', overlaps.overlaps === 0, JSON.stringify(overlaps));
+  check('PR files: highlight ranges do not overlap', overlaps.overlaps === 0 && overlaps.multiNode === 0, JSON.stringify(overlaps));
   const dom = await evaluateJson(
     send,
     context,
@@ -895,7 +895,7 @@ async function testCommit(send, context) {
     JSON.stringify(surfaces),
   );
   const overlaps = await overlapCheck(send, context);
-  check('commit: highlight ranges do not overlap', overlaps.overlaps === 0, JSON.stringify(overlaps));
+  check('commit: highlight ranges do not overlap', overlaps.overlaps === 0 && overlaps.multiNode === 0, JSON.stringify(overlaps));
   const dom = await evaluateJson(
     send,
     context,
@@ -943,7 +943,7 @@ async function testCompare(send, context) {
     JSON.stringify(surfaces),
   );
   const overlaps = await overlapCheck(send, context);
-  check('compare: highlight ranges do not overlap', overlaps.overlaps === 0, JSON.stringify(overlaps));
+  check('compare: highlight ranges do not overlap', overlaps.overlaps === 0 && overlaps.multiNode === 0, JSON.stringify(overlaps));
   const dom = await evaluateJson(
     send,
     context,

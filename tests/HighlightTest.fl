@@ -1,0 +1,248 @@
+module HighlightTest
+
+import Chunk
+import Highlight exposing (Span, map_spans, registry_names)
+import Lexer exposing (Token, TokenKind(..), lex)
+import Test exposing (expect, to)
+
+kind_name : TokenKind -> String
+let kind_name category =
+  match category with
+  | Comment -> "comment"
+  | DocComment -> "doc"
+  | StringLit -> "string"
+  | CharLit -> "char"
+  | NumberLit -> "number"
+  | BoolLit -> "bool"
+  | Keyword -> "keyword"
+  | TypeName -> "type"
+  | FunctionName -> "function"
+  | ValueName -> "value"
+  | MemberName -> "member"
+  | LabelName -> "label"
+  | Placeholder -> "placeholder"
+  | Operator -> "operator"
+  | Punctuation -> "punct"
+  | Attribute -> "attribute"
+
+type alias LayoutDraft = {
+  chunks : Chunk.Chunk String
+  bounds : Chunk.Chunk (Int, Int)
+  texts : Chunk.Chunk String
+  offset : Int
+  started : Bool
+}
+
+// Mirrors Surfaces.add_line + add_text_node: joins lines with a synthetic "\n"
+// (which has no piece) and skips empty text nodes.
+build_layout : List (List String) -> (String, List (Int, Int), Chunk.Chunk String)
+let build_layout lines =
+  let draft =
+    List.fold_left
+      (fun acc line_nodes ->
+        let sep =
+          if acc.started then
+            ({ ...acc; chunks = Chunk.append "\n" acc.chunks; offset = acc.offset + 1 })
+          else
+            acc
+        let filled =
+          List.fold_left
+            (fun cur node_text ->
+              let width = String.length node_text
+              if width == 0 then
+                cur
+              else
+                ({
+                  ...cur
+                  chunks = Chunk.append node_text cur.chunks
+                  bounds = Chunk.append (cur.offset, cur.offset + width) cur.bounds
+                  texts = Chunk.append node_text cur.texts
+                  offset = cur.offset + width
+                })
+            )
+            sep
+            line_nodes
+        { ...filled; started = true }
+      )
+      {
+        chunks = Chunk.empty
+        bounds = Chunk.empty
+        texts = Chunk.empty
+        offset = 0
+        started = false
+      }
+      lines
+  (String.join "" (Chunk.to_list draft.chunks), Chunk.to_list draft.bounds, draft.texts)
+
+format_spans : List Span -> List String
+let format_spans spans =
+  List.map
+    (fun span ->
+      show span.piece_index
+        ++ ":"
+        ++ kind_name span.category
+        ++ "@"
+        ++ show span.start
+        ++ "-"
+        ++ show span.stop
+    )
+    spans
+
+describe_spans : List (List String) -> List String
+let describe_spans lines =
+  let (source, bounds, piece_texts) = build_layout lines
+  List.map
+    (fun span ->
+      let slice =
+        match Chunk.get span.piece_index piece_texts with
+        | Some text -> String.slice span.start span.stop text
+        | None -> "<missing>"
+      show span.piece_index
+        ++ ":"
+        ++ kind_name span.category
+        ++ "@"
+        ++ show span.start
+        ++ "-"
+        ++ show span.stop
+        ++ "="
+        ++ slice
+    )
+    (map_spans bounds (lex source))
+
+describe_lines : List String -> List String
+let describe_lines lines = describe_spans (List.map (fun line -> [line]) lines)
+
+suite "highlight" {
+  test "registry_names exports the exact twelve highlight names" {
+    expect registry_names
+      |> to.equal [
+        "flick-gh-comment",
+        "flick-gh-string",
+        "flick-gh-constant",
+        "flick-gh-keyword",
+        "flick-gh-operator",
+        "flick-gh-type",
+        "flick-gh-function",
+        "flick-gh-variable",
+        "flick-gh-member",
+        "flick-gh-label",
+        "flick-gh-placeholder",
+        "flick-gh-attribute",
+      ]
+  }
+
+  test "single piece and multiple tokens within one piece" {
+    expect (describe_lines ["let add a b = a + b"])
+      |> to.equal [
+        "0:keyword@0-3=let",
+        "0:function@4-7=add",
+        "0:value@8-9=a",
+        "0:value@10-11=b",
+        "0:operator@12-13==",
+        "0:value@14-15=a",
+        "0:operator@16-17=+",
+        "0:value@18-19=b",
+      ]
+  }
+
+  test "multi-line block comment splits into one clamped span per piece" {
+    expect (describe_lines ["/* open", "still comment */"])
+      |> to.equal ["0:comment@0-7=/* open", "1:comment@0-16=still comment */"]
+    expect (describe_lines ["/* a", "", "b */", "let x = 1"])
+      |> to.equal [
+        "0:comment@0-4=/* a",
+        "1:comment@0-4=b */",
+        "2:keyword@0-3=let",
+        "2:function@4-5=x",
+        "2:operator@6-7==",
+        "2:number@8-9=1",
+      ]
+  }
+
+  test "multi-line triple and raw strings split per piece across synthetic newlines" {
+    expect (describe_lines ["let s = \"\"\"", "hello", "\"\"\" ++ x"])
+      |> to.equal [
+        "0:keyword@0-3=let",
+        "0:function@4-5=s",
+        "0:operator@6-7==",
+        "0:string@8-11=\"\"\"",
+        "1:string@0-5=hello",
+        "2:string@0-3=\"\"\"",
+        "2:operator@4-6=++",
+        "2:value@7-8=x",
+      ]
+    expect (describe_lines ["let r = r\"line 1", "line 2\""])
+      |> to.equal [
+        "0:keyword@0-3=let",
+        "0:function@4-5=r",
+        "0:operator@6-7==",
+        "0:string@8-16=r\"line 1",
+        "1:string@0-7=line 2\"",
+      ]
+  }
+
+  test "unterminated multi-line tokens before trailing empty lines keep all intersecting pieces" {
+    expect (describe_lines ["/* open comment", ""])
+      |> to.equal ["0:comment@0-15=/* open comment"]
+    expect (describe_lines ["/* open", "", ""])
+      |> to.equal ["0:comment@0-7=/* open"]
+    expect (describe_lines ["let s = \"\"\"", "hello", ""])
+      |> to.equal [
+        "0:keyword@0-3=let",
+        "0:function@4-5=s",
+        "0:operator@6-7==",
+        "0:string@8-11=\"\"\"",
+        "1:string@0-5=hello",
+      ]
+    expect (describe_lines ["let r = r\"open", "more", ""])
+      |> to.equal [
+        "0:keyword@0-3=let",
+        "0:function@4-5=r",
+        "0:operator@6-7==",
+        "0:string@8-14=r\"open",
+        "1:string@0-4=more",
+      ]
+  }
+
+  test "adjacent text nodes inside one line emit exact per-node clamped spans" {
+    expect (describe_spans [["let multi_node = \"hell", "o world\""]])
+      |> to.equal [
+        "0:keyword@0-3=let",
+        "0:function@4-14=multi_node",
+        "0:operator@15-16==",
+        "0:string@17-22=\"hell",
+        "1:string@0-8=o world\"",
+      ]
+    expect (describe_spans [["/* ", "mid", " */ let x = 1"]])
+      |> to.equal [
+        "0:comment@0-3=/* ",
+        "1:comment@0-3=mid",
+        "2:comment@0-3= */",
+        "2:keyword@4-7=let",
+        "2:function@8-9=x",
+        "2:operator@10-11==",
+        "2:number@12-13=1",
+      ]
+    expect (describe_spans [["let e = \"😀 ", "ok\""]])
+      |> to.equal [
+        "0:keyword@0-3=let",
+        "0:function@4-5=e",
+        "0:operator@6-7==",
+        "0:string@8-12=\"😀 ",
+        "1:string@0-3=ok\"",
+      ]
+  }
+
+  test "empty pieces, punctuation skipping, and gap-only tokens produce no spans" {
+    expect (format_spans (map_spans [] (lex "let x = 1"))) |> to.equal []
+    expect (format_spans (map_spans [(0, 10)] [])) |> to.equal []
+    expect (describe_lines ["()[]{},;:."]) |> to.equal []
+    let gap_tokens : List Token = [
+      { start = 3; stop = 4; category = Comment },
+      { start = 10; stop = 12; category = Keyword },
+    ]
+    expect (format_spans (map_spans [(0, 3), (4, 7)] gap_tokens)) |> to.equal []
+    let empty_piece_tokens : List Token = [{ start = 0; stop = 5; category = Keyword }]
+    expect (format_spans (map_spans [(2, 2)] empty_piece_tokens)) |> to.equal []
+  }
+}
