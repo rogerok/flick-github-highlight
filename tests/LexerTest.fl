@@ -246,4 +246,46 @@ suite "lexer" {
     expect (describe "\"\"\"\n  say \"hi\"\"\"\" ++ x")
       |> to.equal "string@0-17 operator@18-20 value@21-22"
   }
+
+  test "nested string interpolations" {
+    expect (describe "\"\\{ \"\\{x}\" }\"")
+      |> to.equal "string@0-1 punct@1-3 string@4-5 punct@5-7 value@7-8 punct@8-9 string@9-10 punct@11-12 string@12-13"
+    expect (kinds "\"a \\{ \"b \\{ \"c \\{ x } d\" } e\" } f\"")
+      |> to.equal [
+        "string",
+        "punct",
+        "string",
+        "punct",
+        "string",
+        "punct",
+        "value",
+        "punct",
+        "string",
+        "punct",
+        "string",
+        "punct",
+        "string",
+      ]
+  }
+
+  test "deep unbalanced interpolations degrade safely without stack overflow" {
+    let deep = String.join "" (List.repeat 250 "\"\\{")
+    expect (describe deep) |> to.equal "string@0-750"
+    expect (kinds (deep ++ "\nlet ok = 1"))
+      |> to.equal ["string", "keyword", "function", "operator", "number"]
+  }
+
+  test "unterminated nested interpolation does not swallow the next line" {
+    expect (kinds "\"a \\{ \"b \\{ x\nlet y = 1")
+      |> to.equal ["string", "keyword", "function", "operator", "number"]
+    expect (kinds "\"a \\{ \"b \\{ x }\nlet y = 1")
+      |> to.equal ["string", "keyword", "function", "operator", "number"]
+  }
+
+  test "block comments inside interpolation" {
+    expect (kinds "\"\\{ /* c */ a }\"")
+      |> to.equal ["string", "punct", "comment", "value", "punct", "string"]
+    expect (kinds "\"\\{ /* a\n*/ let y = 1")
+      |> to.equal ["string", "operator", "operator", "keyword", "function", "operator", "number"]
+  }
 }

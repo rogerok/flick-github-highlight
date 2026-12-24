@@ -27,19 +27,25 @@ type TokenKind =
 
 type alias Token = { start : Int; stop : Int; category : TokenKind }
 
-type alias State = { pos : Int; tokens : Chunk.Chunk Token }
+type Mode = Normal | InString
 
-type alias Quoted = { stop : Int; tokens : List Token }
+type alias InterpFrame = { seg_start : Int; saved : Chunk.Chunk Token; brace_depth : Int }
+
+type InterpStack = EmptyStack | PushFrame InterpFrame InterpStack
+
+type alias State = {
+  pos : Int
+  tokens : Chunk.Chunk Token
+  mode : Mode
+  stack : InterpStack
+  stack_depth : Int
+}
+
+max_interp_depth : Int
+let max_interp_depth = 64
 
 tok : Int -> Int -> TokenKind -> Token
 let tok start stop category = { start = start; stop = stop; category = category }
-
-shift_token : Int -> Token -> Token
-let shift_token offset token = {
-  start = token.start + offset
-  stop = token.stop + offset
-  category = token.category
-}
 
 code : String -> Int -> Int
 let code src i =
@@ -130,11 +136,8 @@ let next_word src pos =
 at_line_start : String -> Int -> Bool
 let at_line_start src start =
   let mut p = start - 1
-  let mut only_space = true
-  while p >= 0 && not (is_newline (code src p)) do
-    if code src p != 32 && code src p != 9 then only_space = false
-    p = p - 1
-  only_space
+  while p >= 0 && (code src p == 32 || code src p == 9) do p = p - 1
+  p < 0 || is_newline (code src p)
 
 at_col_zero : String -> Int -> Bool
 let at_col_zero src start = start == 0 || is_newline (code src (start - 1))
@@ -195,6 +198,22 @@ let scan_block src i =
       p = p + 1
   if p > n then n else p
 
+scan_block_in_line : String -> Int -> (Bool, Int)
+let scan_block_in_line src i =
+  let n = String.length src
+  let mut p = i + 2
+  let mut depth = 1
+  while p < n && depth > 0 && not (is_newline (code src p)) do
+    if code src p == 47 && code src (p + 1) == 42 then
+      depth = depth + 1
+      p = p + 2
+    else if code src p == 42 && code src (p + 1) == 47 then
+      depth = depth - 1
+      p = p + 2
+    else
+      p = p + 1
+  (depth == 0, if p > n then n else p)
+
 hashes_at : String -> Int -> Int -> Bool
 let hashes_at src pos count =
   let mut k = 0
@@ -225,6 +244,19 @@ let scan_raw src i hashes =
       p = p + 1
   if p > n then n else p
 
+scan_raw_in_line : String -> Int -> Int -> (Bool, Int)
+let scan_raw_in_line src i hashes =
+  let n = String.length src
+  let mut p = i + 2 + hashes
+  let mut open = true
+  while open && p < n && not (is_newline (code src p)) do
+    if code src p == 34 && hashes_at src (p + 1) hashes then
+      p = p + 1 + hashes
+      open = false
+    else
+      p = p + 1
+  (not open, if p > n then n else p)
+
 scan_triple : String -> Int -> Int
 let scan_triple src i =
   let n = String.length src
@@ -240,6 +272,22 @@ let scan_triple src i =
     else
       p = p + 1
   if p > n then n else p
+
+scan_triple_in_line : String -> Int -> (Bool, Int)
+let scan_triple_in_line src i =
+  let n = String.length src
+  let mut p = i + 3
+  let mut open = true
+  while open && p < n && not (is_newline (code src p)) do
+    if code src p == 92 && not (is_newline (code src (p + 1))) then
+      p = if p + 2 > n then n else p + 2
+    else if code src p == 34 && code src (p + 1) == 34 && code src (p + 2) == 34 then
+      p = p + 3
+      while p < n && code src p == 34 do p = p + 1
+      open = false
+    else
+      p = p + 1
+  (not open, if p > n then n else p)
 
 is_radix_digit : Int -> Int -> Bool
 let is_radix_digit radix c =
@@ -331,200 +379,14 @@ let scan_char_end src i =
   else
     None
 
-scan_label_or_one : String -> Int -> Int
-let scan_label_or_one src i =
-  if is_ident_start (code src (i + 1)) then scan_ident_end src (i + 1) else i + 1
-
-rec {
-  find_hole_end : String -> Int -> Int
-  let find_hole_end src start =
-    let limit = line_end_from src start
-    let mut p = start
-    let mut depth = 1
-    let mut close = -1
-    while p < limit && depth > 0 do
-      let c = code src p
-      if c == 34 then
-        if code src (p + 1) == 34 && code src (p + 2) == 34 then
-          p = scan_triple src p
-        else
-          p = (scan_quoted src p).stop
-      else if c == 114 then
-        match raw_hashes src p with
-        | Some count -> p = scan_raw src p count
-        | None -> p = p + 1
-      else if c == 39 then
-        match scan_char_end src p with
-        | Some stop -> p = stop
-        | None -> p = scan_label_or_one src p
-      else if c == 47 && code src (p + 1) == 47 then
-        p = limit
-      else if c == 47 && code src (p + 1) == 42 then
-        p = scan_block src p
-      else if c == 123 then
-        depth = depth + 1
-        p = p + 1
-      else if c == 125 then
-        depth = depth - 1
-        if depth == 0 then close = p else p = p + 1
-      else
-        p = p + 1
-    close
-
-  scan_quoted : String -> Int -> Quoted
-  let scan_quoted src start =
-    let n = String.length src
-    let mut p = start + 1
-    let mut segment = start
-    let mut acc : Chunk.Chunk Token = Chunk.empty
-    let mut done = false
-    while not done && p < n do
-      let c = code src p
-      if c == 92 && code src (p + 1) == 123 then
-        let close = find_hole_end src (p + 2)
-        if close < 0 then
-          let stop = line_end_from src p
-          if stop > segment then acc = Chunk.append (tok segment stop StringLit) acc
-          p = stop
-          done = true
-        else
-          if p > segment then acc = Chunk.append (tok segment p StringLit) acc
-          acc = Chunk.append (tok p (p + 2) Punctuation) acc
-          let inner = lex (String.slice (p + 2) close src)
-          acc = Chunk.concat acc (Chunk.from_list (List.map (shift_token (p + 2)) inner))
-          acc = Chunk.append (tok close (close + 1) Punctuation) acc
-          p = close + 1
-          segment = p
-      else if c == 92 then
-        p = if p + 2 > n then n else p + 2
-      else if c == 34 then
-        p = p + 1
-        if p > segment then acc = Chunk.append (tok segment p StringLit) acc
-        done = true
-      else if is_newline c then
-        if p > segment then acc = Chunk.append (tok segment p StringLit) acc
-        done = true
-      else
-        p = p + 1
-    if not done && p > segment then acc = Chunk.append (tok segment p StringLit) acc
-    { stop = p; tokens = Chunk.to_list acc }
-
-  scan : String -> State -> Step State (List Token)
-  let scan src state =
-    let i = state.pos
-    let n = String.length src
-    if i >= n then
-      Done (Chunk.to_list state.tokens)
-    else
-      let c = code src i
-      if is_space c then
-        Continue { pos = i + 1; tokens = state.tokens }
-      else if c == 47 then
-        slash_step src state i
-      else if c == 34 then
-        if code src (i + 1) == 34 && code src (i + 2) == 34 then
-          let stop = scan_triple src i
-          advance state stop [tok i stop StringLit]
-        else
-          let quoted = scan_quoted src i
-          advance state quoted.stop quoted.tokens
-      else if c == 39 then
-        char_step src state i
-      else if is_digit_code c then
-        let stop = scan_number src i
-        advance state stop [tok i stop NumberLit]
-      else if c == 114 then
-        r_step src state i
-      else if c == 64 then
-        attribute_step src state i
-      else if is_ident_start c then
-        name_step src state i
-      else if is_letter_upper c then
-        let stop = scan_ident_end src i
-        advance state stop [tok i stop TypeName]
-      else
-        operator_step src state i
-
-  lex : String -> List Token
-  let lex src = Loop.loop (scan src) { pos = 0; tokens = Chunk.empty }
-}
-
 // Contextual keywords. Reserved words are checked separately.
 
-reserved_words : List String
-let reserved_words = [
-  "module",
-  "exposing",
-  "import",
-  "as",
-  "let",
-  "mut",
-  "rec",
-  "assert",
-  "fun",
-  "match",
-  "with",
-  "try",
-  "catch",
-  "if",
-  "then",
-  "else",
-  "task",
-  "await",
-  "lazy",
-  "scope",
-  "provide",
-  "ignore",
-  "todo",
-  "echo",
-  "type",
-  "opaque",
-  "where",
-  "kind",
-  "error",
-  "service",
-  "class",
-  "instance",
-  "deriving",
-  "foreign",
-  "from",
-  "forall",
-  "not",
-  "orelse",
-  "none",
-  "in",
-  "when",
-  "for",
-  "yield",
-  "do",
-  "break",
-  "continue",
-]
-
-metadata_words : List String
-let metadata_words = [
-  "arity",
-  "retention",
-  "nullable",
-  "optional",
-  "reviewed",
-  "owned",
-  "this",
-  "cancel",
-  "variadic",
-]
-
-block_words : List String
-let block_words = ["loop", "result", "defer", "errdefer", "sql", "codec", "cli"]
-
-hook_words : List String
-let hook_words = ["before_all", "before_each", "after_each", "after_all"]
-
 is_reserved : String -> Bool
-let is_reserved word = List.contains word reserved_words
-
-is_metadata_word : String -> Bool
-let is_metadata_word word = List.contains word metadata_words
+let is_reserved word =
+  match word with
+  | "module" | "exposing" | "import" | "as" | "let" | "mut" | "rec" | "assert" | "fun" | "match" | "with" | "try" | "catch" | "if" | "then" | "else" | "task" | "await" | "lazy" | "scope" | "provide" | "ignore" | "todo" | "echo" | "type" | "opaque" | "where" | "kind" | "error" | "service" | "class" | "instance" | "deriving" | "foreign" | "from" | "forall" | "not" | "orelse" | "none" | "in" | "when" | "for" | "yield" | "do" | "break" | "continue" ->
+    true
+  | _ -> false
 
 // Code on the remainder of the line with `//` comments, block comments, and
 // quoted/char literal contents omitted so contextual checks ignore trivia.
@@ -544,7 +406,7 @@ let line_code src start =
     else if c == 47 && code src (p + 1) == 42 then
       if p > seg then acc = Chunk.append (String.slice seg p src) acc
       acc = Chunk.append " " acc
-      let next_p = scan_block src p
+      let (_, next_p) = scan_block_in_line src p
       p = if next_p > limit then limit else next_p
       seg = p
     else if c == 34 then
@@ -604,7 +466,7 @@ let has_standalone_do src start =
     else if c == 47 && code src (p + 1) == 47 then
       stop_scan = true
     else if c == 47 && code src (p + 1) == 42 then
-      let next_p = scan_block src p
+      let (_, next_p) = scan_block_in_line src p
       p = if next_p > limit then limit else next_p
     else if c == 100 && p + 1 < limit && code src (p + 1) == 111 then
       let before = if p > start then code src (p - 1) else -1
@@ -619,71 +481,58 @@ let has_standalone_do src start =
 
 contextual_keyword : String -> Int -> Int -> String -> Bool
 let contextual_keyword src start stop word =
-  let next = next_non_space_char src stop
-  let prev = prev_word src start
-  let owner_before_module =
-    match prev_word_info src start with
-    | Some ("module", module_start) -> prev_word src module_start
-    | _ -> None
-  if List.contains word block_words then
-    next == 123
-  else if word == "while" then
-    has_standalone_do src stop
-  else if word == "private" then
-    next_word src stop == Some "module"
-  else if word == "alias" then
-    prev == Some "type"
-  else if word == "unboxed" || word == "untagged" then
-    next_word src stop == Some "type"
-  else if word == "effect" then
-    prev == Some "foreign"
+  match word with
+  | "loop" | "result" | "defer" | "errdefer" | "sql" | "codec" | "cli" ->
+    next_non_space_char src stop == 123
+  | "while" -> has_standalone_do src stop
+  | "private" -> next_word src stop == Some "module"
+  | "alias" -> prev_word src start == Some "type"
+  | "unboxed" | "untagged" -> next_word src stop == Some "type"
+  | "effect" ->
+    prev_word src start == Some "foreign"
       || (
         match next_word src stop with
         | Some name -> is_letter_upper (code name 0)
         | None -> false
       )
-  else if word == "pure" || word == "blocked" then
-    prev == Some "foreign"
-  else if word == "inline" || word == "global" then
-    prev == Some "from"
-      || prev == Some "native"
-      || (prev == Some "module" && owner_before_module == Some "foreign")
-  else if word == "test" || word == "suite" then
-    at_line_start src start && (next == 34 || next == 46)
-  else if word == "fixture" then
-    at_line_start src start && is_ident_start next
-  else if List.contains word hook_words then
-    at_line_start src start && next == 123
-  else if word == "proof" || word == "law" then
-    at_line_start src start && is_ident_start next
-  else if word == "require" || word == "ensure" then
-    (at_line_start src start || prev == Some "where") && next == 40
-  else if word == "and" then
-    String.contains "<-" (line_code src stop) || next_word src stop == Some "type"
-  else if word == "use" then
-    at_line_start src start && String.contains "<-" (line_code src stop)
-  else if word == "unpack" then
-    String.contains " as " (line_code src stop)
-  else if word == "exists" then
-    is_letter_upper next && String.contains ":" (line_code src stop)
-  else if word == "atomic" then
-    is_ident_start next && String.contains ":" (line_code src stop)
-  else if word == "return" then
-    prev_non_space_char src start == 124 && String.contains "->" (line_code src stop)
-  else if word == "component" then
-    at_line_start src start && is_ident_start next
-  else if word == "server" then
-    at_line_start src start && next_word src stop == Some "fn"
-  else if word == "tail" || word == "abort" || word == "control" then
-    at_line_start src start && is_ident_start next && String.contains ":" (line_code src stop)
-  else
+  | "pure" | "blocked" -> prev_word src start == Some "foreign"
+  | "inline" | "global" ->
+    (
+      match prev_word_info src start with
+      | Some ("from", _) -> true
+      | Some ("native", _) -> true
+      | Some ("module", module_start) -> prev_word src module_start == Some "foreign"
+      | _ -> false
+    )
+  | "test" | "suite" ->
+    let next = next_non_space_char src stop
+    (next == 34 || next == 46) && at_line_start src start
+  | "fixture" | "proof" | "law" | "component" ->
+    is_ident_start (next_non_space_char src stop) && at_line_start src start
+  | "before_all" | "before_each" | "after_each" | "after_all" ->
+    next_non_space_char src stop == 123 && at_line_start src start
+  | "require" | "ensure" ->
+    next_non_space_char src stop == 40
+      && (prev_word src start == Some "where" || at_line_start src start)
+  | "and" -> next_word src stop == Some "type" || String.contains "<-" (line_code src stop)
+  | "use" -> at_line_start src start && String.contains "<-" (line_code src stop)
+  | "unpack" -> String.contains " as " (line_code src stop)
+  | "exists" ->
+    is_letter_upper (next_non_space_char src stop) && String.contains ":" (line_code src stop)
+  | "atomic" ->
+    is_ident_start (next_non_space_char src stop) && String.contains ":" (line_code src stop)
+  | "return" -> prev_non_space_char src start == 124 && String.contains "->" (line_code src stop)
+  | "server" -> next_word src stop == Some "fn" && at_line_start src start
+  | "tail" | "abort" | "control" ->
     at_line_start src start
-      && is_metadata_word word
+      && is_ident_start (next_non_space_char src stop)
+      && String.contains ":" (line_code src stop)
+  | "arity" | "retention" | "nullable" | "optional" | "reviewed" | "owned" | "this" | "cancel" | "variadic" ->
+    let after = code src stop
+    (after == 32 || after == 9 || is_newline after || after == -1)
+      && at_line_start src start
       && in_foreign_metadata src start
-      && (code src stop == 32
-        || code src stop == 9
-        || is_newline (code src stop)
-        || code src stop == -1)
+  | _ -> false
 
 digits_only : String -> Bool
 let digits_only s =
@@ -697,13 +546,13 @@ let digits_only s =
 
 is_placeholder_word : String -> Bool
 let is_placeholder_word word =
-  if word == "_" then
+  if code word 0 != 95 then
+    false
+  else if word == "_" then
     true
-  else if String.starts_with "_" word then
+  else
     let rest = String.slice 1 (String.length word) word
     digits_only rest && code rest 0 != 48
-  else
-    false
 
 is_member_site : String -> Int -> Bool
 let is_member_site src start =
@@ -716,30 +565,12 @@ let is_member_site src start =
       && not (start > 2 && code src (start - 3) == 46)
   dot_member || opt_member
 
-call_prefix_words : List String
-let call_prefix_words = [
-  "if",
-  "then",
-  "else",
-  "match",
-  "in",
-  "do",
-  "yield",
-  "await",
-  "lazy",
-  "try",
-  "not",
-  "orelse",
-  "return",
-  "echo",
-  "ignore",
-  "provide",
-  "assert",
-  "when",
-  "while",
-  "let",
-  "rec",
-]
+is_call_prefix_word : String -> Bool
+let is_call_prefix_word word =
+  match word with
+  | "if" | "then" | "else" | "match" | "in" | "do" | "yield" | "await" | "lazy" | "try" | "not" | "orelse" | "return" | "echo" | "ignore" | "provide" | "assert" | "when" | "while" | "let" | "rec" ->
+    true
+  | _ -> false
 
 is_call_head : String -> Int -> Bool
 let is_call_head src start =
@@ -748,7 +579,7 @@ let is_call_head src start =
     true
   else if is_ident_char prev_c then
     match prev_word src start with
-    | Some word -> List.contains word call_prefix_words
+    | Some word -> is_call_prefix_word word
     | None -> false
   else
     prev_c != 41 && prev_c != 93 && prev_c != 125 && prev_c != 34 && prev_c != 39
@@ -760,7 +591,7 @@ let is_function_site src start stop =
     true
   else if next == 58 && at_col_zero src start then
     true
-  else if next_word src stop == Some "from" then
+  else if next == 102 && next_word src stop == Some "from" then
     true
   else
     match prev_word_info src start with
@@ -779,58 +610,187 @@ let is_function_site src start stop =
       )
     | _ -> false
 
-// Main loop.
+// Main loop and single-pass interpolation state machine.
 
-advance : State -> Int -> List Token -> Step State (List Token)
-let advance state pos tokens =
-  Continue { pos = pos; tokens = Chunk.concat state.tokens (Chunk.from_list tokens) }
+emit : State -> Int -> Token -> Step State (List Token)
+let emit state pos token =
+  Continue ({ ...state; pos = pos; tokens = Chunk.append token state.tokens })
 
-operator_symbols2 : List String
-let operator_symbols2 = [
-  "..",
-  "->",
-  "<-",
-  "=>",
-  "==",
-  "!=",
-  "<=",
-  ">=",
-  "|>",
-  "<|",
-  ">>",
-  "<<",
-  "||",
-  "&&",
-  "++",
-  "**",
-]
+outermost_frame : InterpFrame -> InterpStack -> InterpFrame
+let outermost_frame top rest =
+  let mut cur = top
+  let mut next = rest
+  let mut running = true
+  while running do
+    match next with
+    | EmptyStack -> running = false
+    | PushFrame frame tail ->
+      cur = frame
+      next = tail
+  cur
 
-is_punctuation : Int -> Bool
-let is_punctuation c =
-  c == 40
-    || c == 41
-    || c == 91
-    || c == 93
-    || c == 123
-    || c == 125
-    || c == 44
-    || c == 59
-    || c == 58
-    || c == 46
+unwind_tokens : InterpFrame -> InterpStack -> Int -> Chunk.Chunk Token
+let unwind_tokens top rest stop =
+  let outer = outermost_frame top rest
+  if stop > outer.seg_start then
+    Chunk.append (tok outer.seg_start stop StringLit) outer.saved
+  else
+    outer.saved
+
+unwind_continue : InterpFrame -> InterpStack -> Int -> Int -> Step State (List Token)
+let unwind_continue top rest stop next_pos =
+  Continue {
+    pos = next_pos
+    tokens = unwind_tokens top rest stop
+    mode = Normal
+    stack = EmptyStack
+    stack_depth = 0
+  }
+
+scan_string_chunk : String -> State -> Int -> Bool -> Step State (List Token)
+let scan_string_chunk src state start opening_quote =
+  let n = String.length src
+  let mut p = if opening_quote then start + 1 else start
+  let mut stop_loop = false
+  let mut result = Continue ({ ...state; pos = n; mode = Normal })
+  while not stop_loop && p < n do
+    let c = code src p
+    if c == 92 && code src (p + 1) == 123 then
+      if state.stack_depth >= max_interp_depth then
+        let stop = line_end_from src p
+        result =
+          match state.stack with
+          | EmptyStack ->
+            let next_tokens =
+              if stop > start then
+                Chunk.append (tok start stop StringLit) state.tokens
+              else
+                state.tokens
+            Continue {
+              pos = stop
+              tokens = next_tokens
+              mode = Normal
+              stack = EmptyStack
+              stack_depth = 0
+            }
+          | PushFrame top rest -> unwind_continue top rest stop stop
+      else
+        let frame = { seg_start = start; saved = state.tokens; brace_depth = 1 }
+        let with_str =
+          if p > start then Chunk.append (tok start p StringLit) state.tokens else state.tokens
+        let with_open = Chunk.append (tok p (p + 2) Punctuation) with_str
+        result =
+          Continue {
+            pos = p + 2
+            tokens = with_open
+            mode = Normal
+            stack = PushFrame frame state.stack
+            stack_depth = state.stack_depth + 1
+          }
+      stop_loop = true
+    else if c == 92 && not (is_newline (code src (p + 1))) then
+      p = if p + 2 > n then n else p + 2
+    else if c == 34 then
+      let stop = p + 1
+      result =
+        Continue
+          ({
+            ...state
+            pos = stop
+            tokens = Chunk.append (tok start stop StringLit) state.tokens
+            mode = Normal
+          })
+      stop_loop = true
+    else if is_newline c then
+      let next_tokens =
+        if p > start then Chunk.append (tok start p StringLit) state.tokens else state.tokens
+      result =
+        match state.stack with
+        | EmptyStack ->
+          Continue
+            ({
+              ...state
+              pos = p + 1
+              tokens = next_tokens
+              mode = Normal
+            })
+        | PushFrame top rest -> unwind_continue top rest p (p + 1)
+      stop_loop = true
+    else
+      p = p + 1
+  if not stop_loop then
+    match state.stack with
+    | EmptyStack ->
+      let next_tokens =
+        if p > start then Chunk.append (tok start p StringLit) state.tokens else state.tokens
+      Continue ({ ...state; pos = p; tokens = next_tokens; mode = Normal })
+    | PushFrame top rest -> unwind_continue top rest p p
+  else
+    result
+
+open_brace_step : State -> Int -> Step State (List Token)
+let open_brace_step state i =
+  let token = tok i (i + 1) Punctuation
+  match state.stack with
+  | EmptyStack -> emit state (i + 1) token
+  | PushFrame top rest ->
+    let updated = ({ ...top; brace_depth = top.brace_depth + 1 })
+    Continue
+      ({
+        ...state
+        pos = i + 1
+        tokens = Chunk.append token state.tokens
+        stack = PushFrame updated rest
+      })
+
+close_brace_step : State -> Int -> Step State (List Token)
+let close_brace_step state i =
+  let token = tok i (i + 1) Punctuation
+  match state.stack with
+  | EmptyStack -> emit state (i + 1) token
+  | PushFrame top rest ->
+    if top.brace_depth == 1 then
+      Continue {
+        pos = i + 1
+        tokens = Chunk.append token state.tokens
+        mode = InString
+        stack = rest
+        stack_depth = state.stack_depth - 1
+      }
+    else
+      let updated = ({ ...top; brace_depth = top.brace_depth - 1 })
+      Continue
+        ({
+          ...state
+          pos = i + 1
+          tokens = Chunk.append token state.tokens
+          stack = PushFrame updated rest
+        })
+
+is_operator2 : String -> Bool
+let is_operator2 s =
+  match s with
+  | ".." | "->" | "<-" | "=>" | "==" | "!=" | "<=" | ">=" | "|>" | "<|" | ">>" | "<<" | "||" | "&&" | "++" | "**" ->
+    true
+  | _ -> false
+
+is_simple_punctuation : Int -> Bool
+let is_simple_punctuation c =
+  c == 40 || c == 41 || c == 91 || c == 93 || c == 123 || c == 125 || c == 44 || c == 59 || c == 58
 
 operator_step : String -> State -> Int -> Step State (List Token)
 let operator_step src state i =
   let c = code src i
-  if starts src i "..." || starts src i "..<" then
-    advance state (i + 3) [tok i (i + 3) Operator]
-  else if List.any (starts src i) operator_symbols2 then
-    advance state (i + 2) [tok i (i + 2) Operator]
-  else if is_punctuation c then
-    advance state (i + 1) [tok i (i + 1) Punctuation]
-  else if c < 0 || c > 127 then
-    advance state (i + 1) [tok i (i + 1) Punctuation]
+  if is_simple_punctuation c then
+    emit state (i + 1) (tok i (i + 1) Punctuation)
+  else if c == 46 && (starts src i "..." || starts src i "..<") then
+    emit state (i + 3) (tok i (i + 3) Operator)
+  else if i + 2 <= String.length src && is_operator2 (String.slice i (i + 2) src) then
+    emit state (i + 2) (tok i (i + 2) Operator)
+  else if c == 46 || c < 0 || c > 127 then
+    emit state (i + 1) (tok i (i + 1) Punctuation)
   else
-    advance state (i + 1) [tok i (i + 1) Operator]
+    emit state (i + 1) (tok i (i + 1) Operator)
 
 name_step : String -> State -> Int -> Step State (List Token)
 let name_step src state i =
@@ -851,18 +811,18 @@ let name_step src state i =
       FunctionName
     else
       ValueName
-  advance state stop [tok i stop category]
+  emit state stop (tok i stop category)
 
 char_step : String -> State -> Int -> Step State (List Token)
 let char_step src state i =
   match scan_char_end src i with
-  | Some stop -> advance state stop [tok i stop CharLit]
+  | Some stop -> emit state stop (tok i stop CharLit)
   | None ->
     if is_ident_start (code src (i + 1)) then
       let stop = scan_ident_end src (i + 1)
-      advance state stop [tok i stop LabelName]
+      emit state stop (tok i stop LabelName)
     else
-      advance state (i + 1) [tok i (i + 1) Punctuation]
+      emit state (i + 1) (tok i (i + 1) Punctuation)
 
 attribute_step : String -> State -> Int -> Step State (List Token)
 let attribute_step src state i =
@@ -873,9 +833,22 @@ let attribute_step src state i =
         scan_ident_end src (first + 1)
       else
         first
-    advance state stop [tok i stop Attribute]
+    emit state stop (tok i stop Attribute)
   else
-    advance state (i + 1) [tok i (i + 1) Punctuation]
+    emit state (i + 1) (tok i (i + 1) Punctuation)
+
+quote_step : String -> State -> Int -> Step State (List Token)
+let quote_step src state i =
+  if code src (i + 1) == 34 && code src (i + 2) == 34 then
+    match state.stack with
+    | EmptyStack ->
+      let stop = scan_triple src i
+      emit state stop (tok i stop StringLit)
+    | PushFrame top rest ->
+      let (closed, stop) = scan_triple_in_line src i
+      if closed then emit state stop (tok i stop StringLit) else unwind_continue top rest stop stop
+  else
+    scan_string_chunk src state i true
 
 slash_step : String -> State -> Int -> Step State (List Token)
 let slash_step src state i =
@@ -883,10 +856,15 @@ let slash_step src state i =
   if c1 == 47 then
     let stop = scan_line src i
     let category = if code src (i + 2) == 47 && code src (i + 3) != 47 then DocComment else Comment
-    advance state stop [tok i stop category]
+    emit state stop (tok i stop category)
   else if c1 == 42 then
-    let stop = scan_block src i
-    advance state stop [tok i stop Comment]
+    match state.stack with
+    | EmptyStack ->
+      let stop = scan_block src i
+      emit state stop (tok i stop Comment)
+    | PushFrame top rest ->
+      let (closed, stop) = scan_block_in_line src i
+      if closed then emit state stop (tok i stop Comment) else unwind_continue top rest stop stop
   else
     operator_step src state i
 
@@ -894,6 +872,70 @@ r_step : String -> State -> Int -> Step State (List Token)
 let r_step src state i =
   match raw_hashes src i with
   | Some count ->
-    let stop = scan_raw src i count
-    advance state stop [tok i stop StringLit]
+    (
+      match state.stack with
+      | EmptyStack ->
+        let stop = scan_raw src i count
+        emit state stop (tok i stop StringLit)
+      | PushFrame top rest ->
+        let (closed, stop) = scan_raw_in_line src i count
+        if closed then
+          emit state stop (tok i stop StringLit)
+        else
+          unwind_continue top rest stop stop
+    )
   | None -> name_step src state i
+
+scan : String -> State -> Step State (List Token)
+let scan src state =
+  let i = state.pos
+  let n = String.length src
+  if i >= n then
+    match state.stack with
+    | EmptyStack -> Done (Chunk.to_list state.tokens)
+    | PushFrame top rest -> Done (Chunk.to_list (unwind_tokens top rest n))
+  else
+    match state.mode with
+    | InString -> scan_string_chunk src state i false
+    | Normal ->
+      let c = code src i
+      if is_newline c then
+        match state.stack with
+        | EmptyStack -> Continue ({ ...state; pos = i + 1 })
+        | PushFrame top rest -> unwind_continue top rest i (i + 1)
+      else if is_space c then
+        Continue ({ ...state; pos = i + 1 })
+      else if c == 123 then
+        open_brace_step state i
+      else if c == 125 then
+        close_brace_step state i
+      else if c == 47 then
+        slash_step src state i
+      else if c == 34 then
+        quote_step src state i
+      else if c == 39 then
+        char_step src state i
+      else if is_digit_code c then
+        let stop = scan_number src i
+        emit state stop (tok i stop NumberLit)
+      else if c == 114 then
+        r_step src state i
+      else if c == 64 then
+        attribute_step src state i
+      else if is_ident_start c then
+        name_step src state i
+      else if is_letter_upper c then
+        let stop = scan_ident_end src i
+        emit state stop (tok i stop TypeName)
+      else
+        operator_step src state i
+
+lex : String -> List Token
+let lex src =
+  Loop.loop (scan src) {
+    pos = 0
+    tokens = Chunk.empty
+    mode = Normal
+    stack = EmptyStack
+    stack_depth = 0
+  }
