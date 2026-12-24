@@ -110,6 +110,13 @@ function countNear(png, rect, rgb, tolerance = 42) {
 function createBiDiSession(ws) {
   let nextId = 1;
   const pending = new Map();
+  const failAll = (reason) => {
+    for (const [id, entry] of pending) {
+      pending.delete(id);
+      clearTimeout(entry.timer);
+      entry.reject(new Error(reason));
+    }
+  };
   ws.addEventListener('message', (event) => {
     const message = JSON.parse(event.data);
     const entry = message.id ? pending.get(message.id) : undefined;
@@ -119,9 +126,15 @@ function createBiDiSession(ws) {
     if (message.type === 'error') entry.reject(new Error(`${message.error}: ${message.message}`));
     else entry.resolve(message.result);
   });
+  ws.addEventListener('close', () => failAll('Firefox BiDi WebSocket closed unexpectedly'));
+  ws.addEventListener('error', () => failAll('Firefox BiDi WebSocket error'));
   return {
     send(method, params = {}, timeoutMs = 120000) {
       return new Promise((resolve, reject) => {
+        if (ws.readyState !== WebSocket.OPEN) {
+          reject(new Error(`BiDi WebSocket is not open for ${method}`));
+          return;
+        }
         const id = nextId++;
         const timer = setTimeout(() => {
           pending.delete(id);
@@ -144,26 +157,31 @@ async function connectFirefox(profile) {
   try {
     let log = '';
     const endpoint = new Promise((resolve, reject) => {
-      const timer = setTimeout(
-        () => reject(new Error(`Firefox did not announce a BiDi endpoint. stderr: ${log.slice(-1500)}`)),
-        30000,
-      );
+      const cleanup = () => {
+        clearTimeout(timer);
+        child.stdout.off('data', onData);
+        child.stderr.off('data', onData);
+      };
+      const timer = setTimeout(() => {
+        cleanup();
+        reject(new Error(`Firefox did not announce a BiDi endpoint. stderr: ${log.slice(-1500)}`));
+      }, 30000);
       const onData = (chunk) => {
         log += chunk.toString();
         const match = /WebDriver BiDi listening on (ws:\/\/\S+)/.exec(log);
         if (match) {
-          clearTimeout(timer);
+          cleanup();
           resolve(`${match[1]}/session`);
         }
       };
       child.stdout.on('data', onData);
       child.stderr.on('data', onData);
       child.once('error', (error) => {
-        clearTimeout(timer);
+        cleanup();
         reject(error);
       });
       child.once('exit', (code) => {
-        clearTimeout(timer);
+        cleanup();
         reject(new Error(`Firefox exited (${code}) before a BiDi endpoint. stderr: ${log.slice(-1500)}`));
       });
     });
@@ -320,7 +338,11 @@ async function surfaceCheck(send, context, mode) {
         return Boolean(pre) && pre.getAttribute('lang') === 'flick';
       }
       const file = el.closest('.file.js-file');
-      if (file) return file.getAttribute('data-file-type') === '.fl';
+      if (file) {
+        const fileType = file.getAttribute('data-file-type');
+        if (fileType !== null) return fileType === '.fl';
+        return (file.getAttribute('data-tagsearch-path') || '').endsWith('.fl');
+      }
       const region = el.closest('[role="region"][aria-labelledby]');
       return Boolean(region) && isFlLabel(labelOf(region));
     };
@@ -365,9 +387,12 @@ async function overlapCheck(send, context) {
     }
     let overlaps = 0;
     for (const list of perNode.values()) {
+      if (list.length < 2) continue;
       list.sort((a, b) => a.start - b.start || a.end - b.end);
+      let maxEnd = list[0].end;
       for (let i = 1; i < list.length; i += 1) {
-        if (list[i].start < list[i - 1].end) overlaps += 1;
+        if (list[i].start < maxEnd) overlaps += 1;
+        if (list[i].end > maxEnd) maxEnd = list[i].end;
       }
     }
     return { total, multiNode, overlaps };
@@ -755,15 +780,11 @@ async function testPullRequest(send, context) {
   await navigate(send, context, URLS.prFiles);
   await delay(2500);
   let mode = await diffMode(send, context);
-  let stats = await highlightStats(send, context);
   if (!mode.legacyFl && !mode.diffInner) {
     await scrollForHighlights(send, context, 10, 10);
     mode = await diffMode(send, context);
   }
-  if (stats.total < 10) {
-    await delay(700);
-  }
-  stats = await waitForStable(send, context, 10);
+  const stats = await waitForStable(send, context, 10);
   check(
     'PR files: .fl diff is highlighted',
     stats.total >= 10 &&
@@ -785,9 +806,23 @@ async function testPullRequest(send, context) {
     send,
     context,
     `
-    const flFiles = Array.from(document.querySelectorAll('.file.js-file[data-file-type=".fl"]'));
-    const otherFiles = Array.from(document.querySelectorAll('.file.js-file')).filter(
-      (file) => file.getAttribute('data-file-type') !== '.fl');
+    const isLegacyFl = (file) => {
+      const fileType = file.getAttribute('data-file-type');
+      if (fileType !== null) return fileType === '.fl';
+      return (file.getAttribute('data-tagsearch-path') || '').endsWith('.fl');
+    };
+    const isRegionFl = (region) =>
+      /\\.fl[\\u200e\\u200f]*$/.test(
+        (document.getElementById(region.getAttribute('aria-labelledby'))?.textContent || '').trim(),
+      );
+    const allLegacy = Array.from(document.querySelectorAll('.file.js-file'));
+    const flFiles = allLegacy.filter(isLegacyFl);
+    const otherLegacy = allLegacy.filter((file) => !isLegacyFl(file));
+    const diffRegions = Array.from(document.querySelectorAll('[role="region"][aria-labelledby]')).filter((region) =>
+      Boolean(region.querySelector('.diff-text-inner')),
+    );
+    const flRegions = diffRegions.filter(isRegionFl);
+    const otherRegions = diffRegions.filter((region) => !isRegionFl(region));
     let otherFileRanges = 0;
     let hunkRanges = 0;
     for (const [, highlight] of CSS.highlights) {
@@ -795,29 +830,32 @@ async function testPullRequest(send, context) {
         const el = range.startContainer.parentElement;
         if (!el) continue;
         const file = el.closest('.file.js-file');
-        if (file && !flFiles.includes(file)) otherFileRanges += 1;
+        if (file && !isLegacyFl(file)) otherFileRanges += 1;
         const region = el.closest('[role="region"][aria-labelledby]');
-        if (
-          region &&
-          !/\\.fl[\\u200e\\u200f]*$/.test(
-            (document.getElementById(region.getAttribute('aria-labelledby'))?.textContent || '').trim(),
-          )
-        ) {
-          otherFileRanges += 1;
-        }
+        if (!file && region && !isRegionFl(region)) otherFileRanges += 1;
         if (el.closest('.blob-code-hunk') || el.closest('.diff-text-inner.color-fg-muted')) hunkRanges += 1;
       }
     }
-    const cells = flFiles.flatMap((file) => Array.from(file.querySelectorAll('td.blob-code.js-file-line')));
-    const nonBrChildren = flFiles
-      .flatMap((file) =>
-        Array.from(file.querySelectorAll('td.blob-code.js-file-line span.blob-code-inner > *')).map((el) => el.tagName))
-      .filter((tag) => tag !== 'BR').length;
+    const legacyCells = flFiles.flatMap((file) => Array.from(file.querySelectorAll('td.blob-code.js-file-line')));
+    const reactLines = flRegions.flatMap((region) =>
+      Array.from(region.querySelectorAll('.diff-text-inner')).filter(
+        (line) => !line.classList.contains('color-fg-muted') && !line.closest('.diff-text-cell.hunk'),
+      ),
+    );
+    const nonBrChildren =
+      flFiles
+        .flatMap((file) =>
+          Array.from(file.querySelectorAll('td.blob-code.js-file-line span.blob-code-inner > *')).map((el) => el.tagName),
+        )
+        .filter((tag) => tag !== 'BR').length +
+      reactLines
+        .flatMap((line) => Array.from(line.children).map((el) => el.tagName))
+        .filter((tag) => tag !== 'BR').length;
     return {
-      flFiles: flFiles.length,
-      otherFiles: otherFiles.length,
-      cells: cells.length,
-      cellText: cells.map((cell) => cell.textContent).join('\\n'),
+      flFiles: flFiles.length + flRegions.length,
+      otherFiles: otherLegacy.length + otherRegions.length,
+      lineCount: legacyCells.length + reactLines.length,
+      lineText: [...legacyCells, ...reactLines].map((line) => line.textContent).join('\\n'),
       hunkRanges,
       otherFileRanges,
       nonBrChildren,
@@ -832,11 +870,11 @@ async function testPullRequest(send, context) {
   check('PR files: hunk headers are not highlighted', dom.hunkRanges === 0, String(dom.hunkRanges));
   check(
     'PR files: diff text contains the fixture change and markup is untouched',
-    dom.cells > 0 &&
-      dom.cellText.includes('greeting : String') &&
-      dom.cellText.includes('Hello from the diff fixture') &&
+    dom.lineCount > 0 &&
+      dom.lineText.includes('greeting : String') &&
+      dom.lineText.includes('Hello from the diff fixture') &&
       dom.nonBrChildren === 0,
-    `cells=${dom.cells}, nonBr=${dom.nonBrChildren}`,
+    `lines=${dom.lineCount}, nonBr=${dom.nonBrChildren}`,
   );
   await verifyPainted(send, context, 'PR diff', 'flick-gh-keyword', 'let', '--color-prettylights-syntax-keyword', {
     exact: false,
@@ -910,6 +948,15 @@ async function testCompare(send, context) {
     send,
     context,
     `
+    const isLegacyFl = (file) => {
+      const fileType = file.getAttribute('data-file-type');
+      if (fileType !== null) return fileType === '.fl';
+      return (file.getAttribute('data-tagsearch-path') || '').endsWith('.fl');
+    };
+    const isRegionFl = (region) =>
+      /\\.fl[\\u200e\\u200f]*$/.test(
+        (document.getElementById(region.getAttribute('aria-labelledby'))?.textContent || '').trim(),
+      );
     let otherRanges = 0;
     for (const [, highlight] of CSS.highlights) {
       for (const range of highlight) {
@@ -917,33 +964,29 @@ async function testCompare(send, context) {
         if (!el) continue;
         const file = el.closest('.file.js-file');
         const region = el.closest('[role="region"][aria-labelledby]');
-        if (file && file.getAttribute('data-file-type') !== '.fl') otherRanges += 1;
-        if (
-          !file &&
-          region &&
-          !/\\.fl[\\u200e\\u200f]*$/.test(
-            (document.getElementById(region.getAttribute('aria-labelledby'))?.textContent || '').trim(),
-          )
-        ) {
-          otherRanges += 1;
-        }
+        if (file && !isLegacyFl(file)) otherRanges += 1;
+        if (!file && region && !isRegionFl(region)) otherRanges += 1;
       }
     }
-    const files = Array.from(document.querySelectorAll('.file.js-file[data-file-type=".fl"]'));
+    const files = Array.from(document.querySelectorAll('.file.js-file')).filter(isLegacyFl);
     const cells = files.flatMap((file) => Array.from(file.querySelectorAll('td.blob-code.js-file-line')));
-    const regions = Array.from(document.querySelectorAll('[role="region"][aria-labelledby]'));
-    const text = [
-      ...cells.map((cell) => cell.textContent),
-      ...regions.map((region) => region.textContent || ''),
-    ].join('\\n');
-    return { otherRanges, cells: cells.length, text };
+    const flRegions = Array.from(document.querySelectorAll('[role="region"][aria-labelledby]')).filter(
+      (region) => Boolean(region.querySelector('.diff-text-inner')) && isRegionFl(region),
+    );
+    const reactLines = flRegions.flatMap((region) =>
+      Array.from(region.querySelectorAll('.diff-text-inner')).filter(
+        (line) => !line.classList.contains('color-fg-muted') && !line.closest('.diff-text-cell.hunk'),
+      ),
+    );
+    const text = [...cells, ...reactLines].map((line) => line.textContent || '').join('\\n');
+    return { otherRanges, lineCount: cells.length + reactLines.length, text };
   `,
   );
   check('compare: non-.fl file diffs are not highlighted', dom.otherRanges === 0, String(dom.otherRanges));
   check(
     'compare: diff text contains the .fl fixture change',
-    dom.cells > 0 && dom.text.includes('Hello from the diff fixture'),
-    `cells=${dom.cells}`,
+    dom.lineCount > 0 && dom.text.includes('Hello from the diff fixture'),
+    `lines=${dom.lineCount}`,
   );
   await verifyPainted(send, context, 'compare diff', 'flick-gh-keyword', 'let', '--color-prettylights-syntax-keyword', {
     exact: false,
@@ -1013,12 +1056,18 @@ async function testRaw(send, context) {
 
 async function testSearch(send, context) {
   await navigate(send, context, URLS.search);
+  await waitFor(send, context, `location.pathname.startsWith('/search') && (document.body?.innerText || '').trim().length > 0`, 15000);
   await delay(1800);
+  const page = await evaluateJson(
+    send,
+    context,
+    `return { path: location.pathname, textLen: (document.body?.innerText || '').trim().length };`,
+  );
   const stats = await waitForNoHighlights(send, context, 5000);
   check(
-    'search page: no highlights',
-    stats.total === 0 && stats.nameCount === 0,
-    JSON.stringify(stats),
+    'search page: rendered and has no highlights',
+    page.path.startsWith('/search') && page.textLen > 0 && stats.total === 0 && stats.nameCount === 0,
+    JSON.stringify({ page, stats }),
   );
 }
 

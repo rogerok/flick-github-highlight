@@ -184,7 +184,7 @@ def main() -> int:
         check((stage / "highlight.css").read_bytes() == (EXT_SRC / "highlight.css").read_bytes(), f"{label}: highlight.css differs from source")
         for size in (16, 32, 48, 128):
             staged_icon = stage / f"icons/icon-{size}.png"
-            check(staged_icon.exists() and png_size(staged_icon) == (size, size), f"icons/icon-{size}.png must be {size}x{size}")
+            check(staged_icon.exists() and png_size(staged_icon) == (size, size), f"{label}: icons/icon-{size}.png must be {size}x{size}")
         for name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
             check((stage / name).is_file(), f"{label}/{name} missing")
             check((ROOT / name).read_bytes() == (stage / name).read_bytes(), f"{label}/{name} differs from source")

@@ -138,13 +138,14 @@ def main() -> int:
 
     zip_path = DIST / f"flick-github-highlight-{version}.zip"
     write_zip(zip_path, STAGE)
-    firefox_zip_path = DIST / f"flick-github-highlight-{version}-firefox.zip"
-    write_zip(firefox_zip_path, DIST_FIREFOX)
 
     # Keep the owner-ready copy in store/ in sync with dist/.
     store_zip = ROOT / "store" / zip_path.name
     store_zip.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(zip_path, store_zip)
+
+    firefox_zip_path = DIST / f"flick-github-highlight-{version}-firefox.zip"
+    write_zip(firefox_zip_path, DIST_FIREFOX)
 
     print(f"staged {len(INCLUDE)} files in {STAGE}")
     print(f"staged {len(INCLUDE)} files in {DIST_FIREFOX}")
