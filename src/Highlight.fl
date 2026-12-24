@@ -91,42 +91,61 @@ let token_range pieces token =
     )
   | None -> None
 
-type alias Buckets = HashMap.HashMap EqHash.Canonical String (Chunk.Chunk JsValue)
+type alias Highlights = HashMap.HashMap EqHash.Canonical String JsValue
 
-empty_buckets : Buckets
-let empty_buckets = HashMap.empty
-
-add_range : String -> JsValue -> Buckets -> Buckets
-let add_range name range buckets =
-  let existing = Option.with_default Chunk.empty (HashMap.get name buckets)
-  HashMap.insert name (Chunk.append range existing) buckets
-
-add_surface_ranges : Buckets -> Surface -> Buckets
-let add_surface_ranges buckets surface =
-  let pieces = Chunk.from_list surface.pieces
+create_highlights : Unit -> Highlights
+let create_highlights () =
   List.fold_left
-    (fun acc token ->
-      match name_of token.category with
-      | Some name ->
-        (
-          match token_range pieces token with
-          | Some range -> add_range name range acc
-          | None -> acc
-        )
-      | None -> acc
-    )
-    buckets
-    (Lexer.lex surface.text)
+    (fun acc name -> HashMap.insert name (Browser.highlight_new ()) acc)
+    HashMap.empty
+    registry_names
 
-apply_name : String -> Buckets -> Unit
-let apply_name name buckets =
-  let ranges = Option.with_default Chunk.empty (HashMap.get name buckets)
-  if Chunk.is_empty ranges then
-    Browser.highlight_delete name
-  else
-    Browser.highlight_set name (Chunk.to_list ranges)
+surface_ranges : Surface -> List (String, JsValue)
+let surface_ranges surface =
+  let pieces = Chunk.from_list surface.pieces
+  let built =
+    List.fold_left
+      (fun acc token ->
+        match name_of token.category with
+        | Some name ->
+          (
+            match token_range pieces token with
+            | Some range -> Chunk.append (name, range) acc
+            | None -> acc
+          )
+        | None -> acc
+      )
+      Chunk.empty
+      (Lexer.lex surface.text)
+  Chunk.to_list built
+
+add_surface_ranges : Highlights -> Surface -> Unit
+let add_surface_ranges highlights surface =
+  Browser.try_run (fun () ->
+    let ranges = surface_ranges surface
+    List.fold_left
+      (fun _ pair ->
+        let (name, range) = pair
+        match HashMap.get name highlights with
+        | Some highlight -> Browser.highlight_add highlight range
+        | None -> ()
+      )
+      ()
+      ranges
+  )
+
+apply_name : String -> Highlights -> Unit
+let apply_name name highlights =
+  match HashMap.get name highlights with
+  | Some highlight ->
+    if Browser.highlight_size highlight == 0 then
+      Browser.highlight_delete name
+    else
+      Browser.highlight_register name highlight
+  | None -> Browser.highlight_delete name
 
 apply : List Surface -> Unit
 let apply surfaces =
-  let buckets = List.fold_left add_surface_ranges empty_buckets surfaces
-  List.fold_left (fun _ name -> apply_name name buckets) () registry_names
+  let highlights = create_highlights ()
+  List.fold_left (fun _ surface -> add_surface_ranges highlights surface) () surfaces
+  List.fold_left (fun _ name -> apply_name name highlights) () registry_names

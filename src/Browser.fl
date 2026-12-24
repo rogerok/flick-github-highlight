@@ -60,6 +60,15 @@ foreign pure has_class from inline "(name, node) => !!(node && node.classList &&
 
 // Ranges and the CSS Custom Highlight API.
 
+try_run : (Unit -> Unit) -> Unit
+foreign pure try_run from inline """
+  (action) => {
+    try {
+      action();
+    } catch {}
+  }
+  """
+
 make_range : JsValue -> Int -> JsValue -> Int -> JsValue
 foreign pure make_range from inline """
   (startNode, startOffset, endNode, endOffset) => {
@@ -75,14 +84,17 @@ foreign pure highlight_supported from inline """
   () => !!(window.CSS && CSS.highlights && typeof HighlightRegistry === 'function' && CSS.highlights instanceof HighlightRegistry && typeof Highlight === 'function')
   """
 
-highlight_set : String -> List JsValue -> Unit
-foreign pure highlight_set from inline """
-  (name, ranges) => {
-    const highlight = new Highlight();
-    for (const range of ranges) highlight.add(range);
-    CSS.highlights.set(name, highlight);
-  }
-  """
+highlight_new : Unit -> JsValue
+foreign pure highlight_new from inline "() => new Highlight()"
+
+highlight_add : JsValue -> JsValue -> Unit
+foreign pure highlight_add from inline "(highlight, range) => { highlight.add(range); }"
+
+highlight_size : JsValue -> Int
+foreign pure highlight_size from inline "highlight => highlight.size"
+
+highlight_register : String -> JsValue -> Unit
+foreign pure highlight_register from inline "(name, highlight) => { CSS.highlights.set(name, highlight); }"
 
 highlight_delete : String -> Unit
 foreign pure highlight_delete from inline "(name) => { CSS.highlights.delete(name); }"
