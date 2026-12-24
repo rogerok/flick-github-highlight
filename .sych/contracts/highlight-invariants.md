@@ -104,8 +104,8 @@ release.
   `dist/flick-github-highlight-<version>-firefox.zip`) are deterministic:
   sorted entries, fixed timestamp `(2000,1,1,0,0,0)`, manifest at the archive
   root, no extra or missing files.
-- The build copies only the Chrome ZIP byte-for-byte to `store/` (Firefox ZIPs
-  are never copied to `store/`); `scripts/check.py` verifies both staged
-  directories and ZIPs (layout, byte equality, timestamps, size, and Chrome-only
-  `store/`), CI runs `git diff --exit-code store/` to reject stale committed
-  ZIPs, and the packages need no network or runtime download to load.
+- Built ZIPs stay in `dist/` (gitignored) and are published via GitHub Releases
+  and CI workflow artifacts rather than committed under `store/`;
+  `scripts/check.py` verifies both staged directories and ZIPs (layout, byte
+  equality, timestamps, size, and no `store/*.zip`), and the packages need no
+  network or runtime download to load.

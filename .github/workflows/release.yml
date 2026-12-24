@@ -1,13 +1,20 @@
 name: Release
 
 on:
-  push:
-    tags:
-      - "v[0-9]+.[0-9]+.[0-9]+"
   workflow_dispatch:
     inputs:
+      bump:
+        description: "Version bump to cut from main (or existing-tag to republish a pushed vX.Y.Z tag)"
+        required: true
+        default: "patch"
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+          - existing-tag
       tag:
-        description: "Existing vX.Y.Z tag to build and publish (defaults to ref when dispatched on a tag)"
+        description: "Existing vX.Y.Z tag (only used when bump is existing-tag)"
         required: false
         default: ""
         type: string
@@ -16,6 +23,9 @@ on:
         required: false
         default: false
         type: boolean
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
 
 permissions: {}
 
@@ -29,58 +39,96 @@ env:
 
 jobs:
   release:
-    name: Build and publish release
+    name: Cut, build and publish release
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: write
     steps:
-      - name: Resolve and validate release tag
-        id: resolve
+      - name: Determine release mode
+        id: mode
         env:
           EVENT_NAME: ${{ github.event_name }}
-          REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          INPUT_BUMP: ${{ inputs.bump }}
           INPUT_TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
 
-          tag=""
-          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ -n "$INPUT_TAG" ]; then
-            tag="$INPUT_TAG"
-          elif [ "$REF_TYPE" = "tag" ]; then
+          if [ "$EVENT_NAME" = "push" ]; then
             tag="$REF_NAME"
+            if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::Release tag must match vX.Y.Z, got: ${tag}" >&2
+              exit 1
+            fi
+            echo "mode=tag" >> "$GITHUB_OUTPUT"
+            echo "checkout_ref=refs/tags/${tag}" >> "$GITHUB_OUTPUT"
+            echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+            echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+          elif [ "$INPUT_BUMP" = "existing-tag" ]; then
+            tag="$INPUT_TAG"
+            if [ -z "$tag" ] && [ "$REF_TYPE" = "tag" ]; then
+              tag="$REF_NAME"
+            fi
+            if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::When bump=existing-tag, provide a vX.Y.Z tag (got: ${tag:-empty})" >&2
+              exit 1
+            fi
+            echo "mode=tag" >> "$GITHUB_OUTPUT"
+            echo "checkout_ref=refs/tags/${tag}" >> "$GITHUB_OUTPUT"
+            echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+            echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
           else
-            echo "::error::Push a vX.Y.Z tag or pass an existing vX.Y.Z tag via workflow_dispatch inputs.tag." >&2
-            exit 1
+            if [ "$REF_TYPE" != "branch" ] || [ "$REF_NAME" != "main" ]; then
+              echo "::error::One-click bump releases must be dispatched from branch main (got ${REF_TYPE}:${REF_NAME})" >&2
+              exit 1
+            fi
+            case "$INPUT_BUMP" in
+              patch|minor|major) ;;
+              *)
+                echo "::error::Invalid bump value: ${INPUT_BUMP}" >&2
+                exit 1
+                ;;
+            esac
+            echo "mode=cut" >> "$GITHUB_OUTPUT"
+            echo "checkout_ref=refs/heads/main" >> "$GITHUB_OUTPUT"
+            echo "bump=${INPUT_BUMP}" >> "$GITHUB_OUTPUT"
           fi
 
-          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::Release tag must match vX.Y.Z, got: ${tag}" >&2
-            exit 1
-          fi
-
-          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
-          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
-
-      - name: Checkout tag
+      - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: refs/tags/${{ steps.resolve.outputs.tag }}
-          persist-credentials: false
+          ref: ${{ steps.mode.outputs.checkout_ref }}
+          persist-credentials: ${{ steps.mode.outputs.mode == 'cut' }}
 
-      - name: Verify tag matches manifest and package versions
+      - name: Resolve or bump version
+        id: ver
         env:
-          VERSION: ${{ steps.resolve.outputs.version }}
-          TAG: ${{ steps.resolve.outputs.tag }}
+          MODE: ${{ steps.mode.outputs.mode }}
+          BUMP: ${{ steps.mode.outputs.bump }}
+          EXPECTED_TAG: ${{ steps.mode.outputs.tag }}
+          EXPECTED_VERSION: ${{ steps.mode.outputs.version }}
         run: |
           set -euo pipefail
-          python3 - <<'PY'
+
+          if [ "$MODE" = "cut" ]; then
+            next_version="$(python3 scripts/bump.py "$BUMP")"
+            tag="v${next_version}"
+            if [ -n "$(git ls-remote --tags origin "refs/tags/${tag}")" ]; then
+              echo "::error::Tag ${tag} already exists on origin" >&2
+              exit 1
+            fi
+            echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+            echo "version=${next_version}" >> "$GITHUB_OUTPUT"
+            echo "Bumped version to ${next_version} (tag ${tag})"
+          else
+            python3 - <<'PY'
           import json, os, sys
           from pathlib import Path
 
-          expected = os.environ["VERSION"]
-          tag = os.environ["TAG"]
+          expected = os.environ["EXPECTED_VERSION"]
+          tag = os.environ["EXPECTED_TAG"]
           manifest_ver = json.loads(Path("extension/manifest.json").read_text(encoding="utf-8")).get("version")
           pkg_ver = json.loads(Path("package.json").read_text(encoding="utf-8")).get("version")
           if manifest_ver != expected or pkg_ver != expected:
@@ -91,6 +139,9 @@ jobs:
               sys.exit(1)
           print(f"Verified tag {tag} matches manifest and package version {expected}")
           PY
+            echo "tag=${EXPECTED_TAG}" >> "$GITHUB_OUTPUT"
+            echo "version=${EXPECTED_VERSION}" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -126,12 +177,24 @@ jobs:
           flick run ci
           python3 scripts/package.py
           python3 scripts/check.py
-          git diff --exit-code store/
           node tests/dom.mjs
+
+      - name: Commit bump and push tag (one-click release mode)
+        if: steps.mode.outputs.mode == 'cut'
+        env:
+          TAG: ${{ steps.ver.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add extension/manifest.json package.json PRIVACY.md
+          git commit -m "Release ${TAG}"
+          git tag -a "$TAG" -m "Flick Syntax for GitHub ${TAG}"
+          git push origin HEAD:main "refs/tags/${TAG}"
 
       - name: Prepare release assets and SHA-256 checksums
         env:
-          VERSION: ${{ steps.resolve.outputs.version }}
+          VERSION: ${{ steps.ver.outputs.version }}
         run: |
           set -euo pipefail
           out="${RUNNER_TEMP}/release-assets"
@@ -157,7 +220,7 @@ jobs:
       - name: Upload release workflow artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release-${{ steps.resolve.outputs.tag }}
+          name: release-${{ steps.ver.outputs.tag }}
           path: ${{ runner.temp }}/release-assets
           if-no-files-found: error
           retention-days: 30
@@ -165,7 +228,7 @@ jobs:
       - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ steps.resolve.outputs.tag }}
+          TAG: ${{ steps.ver.outputs.tag }}
           IS_DRAFT: ${{ inputs.draft }}
         run: |
           set -euo pipefail

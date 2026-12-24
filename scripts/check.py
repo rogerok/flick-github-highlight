@@ -289,12 +289,8 @@ def main() -> int:
     firefox_zip_path = DIST / f"flick-github-highlight-{version}-firefox.zip"
     check_zip(zip_path, STAGE, "Chrome ZIP")
     check_zip(firefox_zip_path, FIREFOX_STAGE, "Firefox ZIP")
-    if zip_path.is_file():
-        store_zip = ROOT / "store" / zip_path.name
-        check(store_zip.is_file(), f"store/{zip_path.name} is missing: run scripts/package.py")
-        if store_zip.is_file():
-            check(store_zip.read_bytes() == zip_path.read_bytes(), f"store/{zip_path.name} differs from dist/{zip_path.name}")
-    check(not (ROOT / "store" / firefox_zip_path.name).exists(), f"store/{firefox_zip_path.name} must not exist: the store copy stays Chrome-only")
+    store_zips = sorted(p.name for p in (ROOT / "store").glob("*.zip"))
+    check(not store_zips, f"store/ must not contain committed ZIPs (use dist/ and GitHub Releases): {store_zips}")
 
     # Secret scan over shipped and authored text files.
     scanned = [
@@ -303,6 +299,7 @@ def main() -> int:
         EXT_SRC / "start.js",
         ROOT / "scripts/package.py",
         ROOT / "scripts/check.py",
+        ROOT / "scripts/bump.py",
         ROOT / "scripts/make-icons.mjs",
         *sorted((ROOT / "src").glob("*.fl")),
         *sorted((ROOT / "tests").glob("*.fl")),
