@@ -163,6 +163,19 @@ listing text, permission justifications, manual submission steps, release
 notes and full verification record live in [`store/`](store/). The Firefox
 ZIP stays in `dist/` and is ready to submit to AMO for signing.
 
+### Automated builds and GitHub Releases
+
+- [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs `flick run ci`,
+  `scripts/package.py`, `scripts/check.py`, `git diff --exit-code store/` and
+  `node tests/dom.mjs` on every push to `main` and pull request, uploading the
+  Chrome and Firefox ZIPs as the `extension-packages` workflow artifact.
+- [`.github/workflows/release.yml`](.github/workflows/release.yml) runs on every
+  `vX.Y.Z` tag push (or manually via `workflow_dispatch` for an existing tag):
+  it verifies that the tag matches `extension/manifest.json` and
+  `package.json`, runs the full verify chain, generates `SHA256SUMS.txt`, and
+  creates or updates the GitHub Release with both browser ZIPs, checksums and
+  store screenshots attached.
+
 ## Test
 
 ```sh

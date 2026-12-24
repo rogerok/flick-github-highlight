@@ -1,0 +1,198 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing vX.Y.Z tag to build and publish (defaults to ref when dispatched on a tag)"
+        required: false
+        default: ""
+        type: string
+      draft:
+        description: "Create the GitHub Release as a draft (applies only when creating a new release)"
+        required: false
+        default: false
+        type: boolean
+
+permissions: {}
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  FLICK_VERSION: "0.4.0"
+  FLICK_SHA256: "bf62a0669cd9956ebf79b3e58458fdb7e80ef22107d2aee30d566e5c537037a6"
+
+jobs:
+  release:
+    name: Build and publish release
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - name: Resolve and validate release tag
+        id: resolve
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+
+          tag=""
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ -n "$INPUT_TAG" ]; then
+            tag="$INPUT_TAG"
+          elif [ "$REF_TYPE" = "tag" ]; then
+            tag="$REF_NAME"
+          else
+            echo "::error::Push a vX.Y.Z tag or pass an existing vX.Y.Z tag via workflow_dispatch inputs.tag." >&2
+            exit 1
+          fi
+
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Release tag must match vX.Y.Z, got: ${tag}" >&2
+            exit 1
+          fi
+
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ steps.resolve.outputs.tag }}
+          persist-credentials: false
+
+      - name: Verify tag matches manifest and package versions
+        env:
+          VERSION: ${{ steps.resolve.outputs.version }}
+          TAG: ${{ steps.resolve.outputs.tag }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, sys
+          from pathlib import Path
+
+          expected = os.environ["VERSION"]
+          tag = os.environ["TAG"]
+          manifest_ver = json.loads(Path("extension/manifest.json").read_text(encoding="utf-8")).get("version")
+          pkg_ver = json.loads(Path("package.json").read_text(encoding="utf-8")).get("version")
+          if manifest_ver != expected or pkg_ver != expected:
+              print(
+                  f"Tag {tag} expects version {expected}, but extension/manifest.json={manifest_ver!r} and package.json={pkg_ver!r}",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+          print(f"Verified tag {tag} matches manifest and package version {expected}")
+          PY
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: "12.16.1"
+
+      - name: Install pinned Flick
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          archive="flick-x86_64-unknown-linux-gnu.tar.gz"
+          curl -fsSL "https://github.com/bondiano/flick-lang/releases/download/v${FLICK_VERSION}/${archive}" -o "$tmp/$archive"
+          echo "${FLICK_SHA256}  ${tmp}/${archive}" | sha256sum -c -
+          mkdir -p "${RUNNER_TEMP}/flick"
+          tar -xzf "$tmp/$archive" -C "${RUNNER_TEMP}/flick"
+          echo "${RUNNER_TEMP}/flick" >> "$GITHUB_PATH"
+
+      - name: Install JS dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install pinned Flick packages
+        run: flick install --locked
+
+      - name: Build and verify release packages
+        run: |
+          set -euo pipefail
+          flick run ci
+          python3 scripts/package.py
+          python3 scripts/check.py
+          git diff --exit-code store/
+          node tests/dom.mjs
+
+      - name: Prepare release assets and SHA-256 checksums
+        env:
+          VERSION: ${{ steps.resolve.outputs.version }}
+        run: |
+          set -euo pipefail
+          out="${RUNNER_TEMP}/release-assets"
+          rm -rf "$out"
+          mkdir -p "$out"
+
+          cp "dist/flick-github-highlight-${VERSION}.zip" "$out/"
+          cp "dist/flick-github-highlight-${VERSION}-firefox.zip" "$out/"
+          for shot in store/screenshots/*.png; do
+            if [ -f "$shot" ]; then
+              cp "$shot" "$out/"
+            fi
+          done
+
+          (
+            cd "$out"
+            shopt -s nullglob
+            files=(*.zip *.png)
+            LC_ALL=C sha256sum "${files[@]}" > SHA256SUMS.txt
+            cat SHA256SUMS.txt
+          )
+
+      - name: Upload release workflow artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-${{ steps.resolve.outputs.tag }}
+          path: ${{ runner.temp }}/release-assets
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.resolve.outputs.tag }}
+          IS_DRAFT: ${{ inputs.draft }}
+        run: |
+          set -euo pipefail
+          out="${RUNNER_TEMP}/release-assets"
+          shopt -s nullglob
+          assets=("$out"/*)
+          if [ "${#assets[@]}" -eq 0 ]; then
+            echo "::error::No release assets prepared" >&2
+            exit 1
+          fi
+
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release ${TAG} already exists; uploading assets with --clobber"
+            gh release upload "$TAG" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            args=(
+              release create "$TAG" "${assets[@]}"
+              --repo "$GITHUB_REPOSITORY"
+              --title "Flick Syntax for GitHub ${TAG}"
+            )
+            if [ -f store/release.md ] && grep -Fq "**Tag:** \`${TAG}\`" store/release.md; then
+              args+=(--notes-file store/release.md)
+            else
+              args+=(--generate-notes)
+            fi
+            if [ "$IS_DRAFT" = "true" ]; then
+              args+=(--draft)
+            fi
+            gh "${args[@]}"
+          fi
