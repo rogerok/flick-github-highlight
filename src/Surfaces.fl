@@ -134,7 +134,7 @@ let keep_sized maybe_surface =
 
 plain_markdown : JsValue -> Bool
 let plain_markdown pre =
-  match Browser.query_first ":not(code):not(br)" pre with
+  match Browser.query_first ":not(code)" pre with
   | Some _ -> false
   | None -> true
 
