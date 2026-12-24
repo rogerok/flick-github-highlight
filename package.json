@@ -19,7 +19,9 @@
     "build": "python3 scripts/package.py",
     "check": "python3 scripts/check.py",
     "test": "flick test",
+    "test:dom": "node tests/dom.mjs",
     "test:live": "node tests/live.mjs",
+    "test:firefox": "node tests/firefox.mjs",
     "icons": "node scripts/make-icons.mjs"
   }
 }
