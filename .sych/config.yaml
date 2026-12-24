@@ -1,0 +1,20 @@
+# Review policy for Flick Syntax for GitHub, a Chrome Manifest V3 extension.
+# Sych reads this file from the target tip (main), never from the PR, so a PR
+# cannot weaken the rules by which it is reviewed.
+schema_version: 1
+
+review:
+  language: ru
+  # The repository has no SQL migrations, Terraform or Kubernetes manifests;
+  # the migration_compatibility and infrastructure profiles are deliberately
+  # not enabled.
+  profiles:
+    - correctness
+    - project_rules
+    - side_effects
+    - nitpicks
+    - security
+  # tests/fixtures holds deliberately non-Flick/malformed inputs, so it is not
+  # reviewed as extension code.
+  fixture_paths:
+    - "tests/fixtures/**"

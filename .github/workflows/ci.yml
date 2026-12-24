@@ -1,0 +1,73 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  FLICK_VERSION: "0.4.0"
+  FLICK_SHA256: "bf62a0669cd9956ebf79b3e58458fdb7e80ef22107d2aee30d566e5c537037a6"
+
+jobs:
+  verify:
+    name: Verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: "12.16.1"
+
+      - name: Install pinned Flick
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          archive="flick-x86_64-unknown-linux-gnu.tar.gz"
+          curl -fsSL "https://github.com/bondiano/flick-lang/releases/download/v${FLICK_VERSION}/${archive}" -o "$tmp/$archive"
+          echo "${FLICK_SHA256}  ${tmp}/${archive}" | sha256sum -c -
+          mkdir -p "${RUNNER_TEMP}/flick"
+          tar -xzf "$tmp/$archive" -C "${RUNNER_TEMP}/flick"
+          echo "${RUNNER_TEMP}/flick" >> "$GITHUB_PATH"
+
+      - name: Install JS dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install pinned Flick packages
+        run: flick install --locked
+
+      - name: Print tool versions
+        run: |
+          flick --version
+          node --version
+          pnpm --version
+          python3 --version
+
+      # tests/live.mjs is the manual real-Chrome E2E command from README Test;
+      # flick run ci covers the lint and unit-test scripts and never runs it.
+      - name: Run verify chain
+        run: |
+          flick run ci
+          python3 scripts/package.py
+          python3 scripts/check.py

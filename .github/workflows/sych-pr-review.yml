@@ -1,0 +1,214 @@
+name: Sych PR Review
+
+on:
+  # PR code is never executed: the job checks out trusted main, treats the PR
+  # as data, and publishes advisory comments only. The trigger is intentional.
+  pull_request_target: # zizmor: ignore[dangerous-triggers]
+    types: [opened, synchronize, reopened, ready_for_review]
+    branches: [main]
+  # issue_comment is limited to exact /sych commands by OWNER, MEMBER or
+  # COLLABORATOR on a PR; ordinary comments are filtered by the job `if`.
+  issue_comment: # zizmor: ignore[dangerous-triggers]
+    types: [created]
+
+permissions: {}
+
+jobs:
+  review:
+    name: Sych review
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    concurrency:
+      group: sych-pr-review-${{ github.event.pull_request.number || github.event.issue.number }}
+      cancel-in-progress: true
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+    if: >-
+      (
+        github.event_name == 'pull_request_target' &&
+        github.event.pull_request.draft == false &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        github.event.pull_request.user.login != 'dependabot[bot]'
+      ) || (
+        github.event_name == 'issue_comment' &&
+        github.event.issue.pull_request != null &&
+        contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association) &&
+        contains(fromJSON('["/sych","/sych review","/sych rerun"]'), github.event.comment.body) &&
+        github.event.comment.user.login != 'dependabot[bot]'
+      )
+    steps:
+      - name: Resolve trigger and check the provider key
+        id: trigger
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          COMMENT_ID: ${{ github.event.comment.id }}
+          COMMENT_BODY: ${{ github.event.comment.body }}
+          HAS_OPENCODE_KEY: ${{ secrets.SYCH_OPENCODE_GO_KEY != '' }}
+        run: |
+          set -euo pipefail
+
+          if [ "$HAS_OPENCODE_KEY" != "true" ]; then
+            echo "::warning::Secret SYCH_OPENCODE_GO_KEY is not configured; skipping Sych review."
+            echo "should_run=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ "$EVENT_NAME" = "issue_comment" ]; then
+            case "$COMMENT_BODY" in
+              "/sych"|"/sych review"|"/sych rerun") ;;
+              *)
+                echo "::warning::Comment is not exactly /sych, /sych review or /sych rerun; skipping."
+                echo "should_run=false" >> "$GITHUB_OUTPUT"
+                exit 0
+                ;;
+            esac
+            echo "pr_number=$ISSUE_NUMBER" >> "$GITHUB_OUTPUT"
+            echo "comment_id=$COMMENT_ID" >> "$GITHUB_OUTPUT"
+          else
+            echo "pr_number=$PR_NUMBER" >> "$GITHUB_OUTPUT"
+            echo "comment_id=" >> "$GITHUB_OUTPUT"
+          fi
+
+          echo "should_run=true" >> "$GITHUB_OUTPUT"
+
+      - name: Verify the PR through the GitHub API
+        id: eligible
+        if: steps.trigger.outputs.should_run == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ steps.trigger.outputs.pr_number }}
+        run: |
+          set -euo pipefail
+
+          pr="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}")"
+          state="$(jq -r '.state' <<<"$pr")"
+          draft="$(jq -r '.draft' <<<"$pr")"
+          base_ref="$(jq -r '.base.ref' <<<"$pr")"
+          head_repo="$(jq -r '.head.repo.full_name' <<<"$pr")"
+          author="$(jq -r '.user.login' <<<"$pr")"
+
+          if [ "$state" != "open" ] || [ "$draft" != "false" ] || [ "$base_ref" != "main" ] || [ "$head_repo" != "$GITHUB_REPOSITORY" ] || [ "$author" = "dependabot[bot]" ]; then
+            echo "::warning::PR #${PR_NUMBER} is not an open, non-draft, same-repository PR targeting main (or is authored by Dependabot); skipping Sych review."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "publish=true" >> "$GITHUB_OUTPUT"
+
+      # Trusted base only: the PR can never replace the policy, server config,
+      # workflow or handler that runs with the review key.
+      - name: Checkout trusted main
+        if: steps.trigger.outputs.should_run == 'true' && steps.eligible.outputs.publish == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Install pinned Sych 0.3.0
+        if: steps.trigger.outputs.should_run == 'true' && steps.eligible.outputs.publish == 'true'
+        env:
+          SYCH_VERSION: "0.3.0"
+          SYCH_TARGET: "x86_64-unknown-linux-gnu"
+          SYCH_SHA256: "cdfcda3f514163cfbb8939bf9a344a13c24603279e322f2a75214c370134e6be"
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          archive="sych-${SYCH_VERSION}-${SYCH_TARGET}.tar.gz"
+          curl -fsSL "https://github.com/bondiano/sych/releases/download/v${SYCH_VERSION}/${archive}" -o "$tmp/$archive"
+          echo "${SYCH_SHA256}  ${tmp}/${archive}" | sha256sum -c -
+          tar -xzf "$tmp/$archive" -C "$tmp"
+          install -m 0755 "$tmp/sych-${SYCH_VERSION}-${SYCH_TARGET}/sych" "${RUNNER_TEMP}/sych-bin"
+          test "$("${RUNNER_TEMP}/sych-bin" --version)" = "sych ${SYCH_VERSION}"
+
+      # The handler is not vendored in this repository; pin its exact commit and
+      # verify its bytes before the review step is given the provider key.
+      - name: Install the pinned PR review handler
+        if: steps.trigger.outputs.should_run == 'true' && steps.eligible.outputs.publish == 'true'
+        env:
+          HANDLER_SHA256: "9e78225120c23d2984245ca8e5ccb6d336a096b21d8dbb72a491858ea5307936"
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://raw.githubusercontent.com/rogerok/flick-void/70f0bc97e77cc7207317e5e3a70f40b9cb78666d/scripts/sych-pr-review.py" -o "${RUNNER_TEMP}/sych-pr-review.py"
+          echo "${HANDLER_SHA256}  ${RUNNER_TEMP}/sych-pr-review.py" | sha256sum -c -
+          python3 "${RUNNER_TEMP}/sych-pr-review.py" --help >/dev/null
+
+      - name: Run Sych review
+        id: review
+        if: steps.trigger.outputs.should_run == 'true' && steps.eligible.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SYCH_OPENCODE_GO_KEY: ${{ secrets.SYCH_OPENCODE_GO_KEY }}
+          SYCH_DATABASE_URL: sqlite://${{ runner.temp }}/sych-state/sych.db
+          PR_NUMBER: ${{ steps.trigger.outputs.pr_number }}
+        run: |
+          set -euo pipefail
+
+          mkdir -p /tmp/sych-ci-artifacts "${RUNNER_TEMP}/sych-state" "${RUNNER_TEMP}/sych-output"
+          "${RUNNER_TEMP}/sych-bin" db migrate --config scripts/sych-ci.yaml
+          "${RUNNER_TEMP}/sych-bin" review "${GITHUB_REPOSITORY}#${PR_NUMBER}" \
+            --config scripts/sych-ci.yaml \
+            --models cheap_go \
+            --semantic on \
+            --out-dir "${RUNNER_TEMP}/sych-output"
+
+          shopt -s nullglob
+          runs=("${RUNNER_TEMP}/sych-output"/*/)
+          if [ "${#runs[@]}" -ne 1 ]; then
+            echo "Expected exactly one Sych run directory, got ${#runs[@]}" >&2
+            exit 1
+          fi
+          run_dir="${runs[0]%/}"
+          test -f "${run_dir}/review.json"
+          echo "run_dir=${run_dir}" >> "$GITHUB_OUTPUT"
+          echo "review_json=${run_dir}/review.json" >> "$GITHUB_OUTPUT"
+
+      # Publish only if the PR still points at the commit Sych reviewed.
+      - name: Publish Sych review
+        id: publish
+        if: steps.trigger.outputs.should_run == 'true' && steps.eligible.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ steps.trigger.outputs.pr_number }}
+          COMMENT_ID: ${{ steps.trigger.outputs.comment_id }}
+          REVIEW_JSON: ${{ steps.review.outputs.review_json }}
+        run: |
+          set -euo pipefail
+
+          expected="$(jq -r '.snapshot.head' "$REVIEW_JSON" | sed -E 's/^(sha1|sha256)://')"
+          pr="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}")"
+          head="$(jq -r '.head.sha' <<<"$pr")"
+          state="$(jq -r '.state' <<<"$pr")"
+          draft="$(jq -r '.draft' <<<"$pr")"
+          if [ -z "$expected" ] || [ "$state" != "open" ] || [ "$draft" != "false" ] || [ "$head" != "$expected" ]; then
+            echo "::warning::PR #${PR_NUMBER} changed or closed while Sych was reviewing (reviewed ${expected:-unknown}, current ${head}); skipping publication. The new head gets its own review run."
+            exit 0
+          fi
+
+          args=(
+            "$PR_NUMBER"
+            --repo "$GITHUB_REPOSITORY"
+            --config scripts/sych-ci.yaml
+            --models cheap_go
+            --out-dir "${RUNNER_TEMP}/sych-output"
+            --sych-bin "${RUNNER_TEMP}/sych-bin"
+            --from-json "$REVIEW_JSON"
+          )
+          if [ -n "$COMMENT_ID" ]; then
+            args+=(--comment-id "$COMMENT_ID")
+          fi
+          python3 "${RUNNER_TEMP}/sych-pr-review.py" "${args[@]}"
+
+      - name: Upload Sych report bundle
+        if: always() && steps.review.outputs.run_dir != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sych-review-pr-${{ steps.trigger.outputs.pr_number }}
+          path: ${{ steps.review.outputs.run_dir }}
+          retention-days: 14

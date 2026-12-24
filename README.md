@@ -139,6 +139,74 @@ screenshots. The current suite has **118** checks; the latest measured
 evidence is recorded in
 [`store/verification.md`](store/verification.md).
 
+## Code review with Sych
+
+Pull requests are reviewed by [Sych](https://github.com/bondiano/sych) 0.3.0
+using the repository policy in [`.sych/config.yaml`](.sych/config.yaml),
+[`.sych/rules.yaml`](.sych/rules.yaml) and
+[`.sych/contracts/highlight-invariants.md`](.sych/contracts/highlight-invariants.md).
+The CI workflow in [`.github/workflows/ci.yml`](.github/workflows/ci.yml) is
+independent of the review and never needs the provider key.
+
+### Triggers
+
+- `pull_request_target` (`opened`, `synchronize`, `reopened`,
+  `ready_for_review`) reviews open, non-draft, same-repository pull requests
+  targeting `main`; Dependabot pull requests are skipped.
+- An issue comment triggers a review only when its exact body is `/sych`,
+  `/sych review` or `/sych rerun`, its author is an OWNER, MEMBER or
+  COLLABORATOR, and the thread belongs to an open, non-draft, same-repository
+  pull request targeting `main`.
+- Both paths verify the pull request through the GitHub API before running.
+  Without the `SYCH_OPENCODE_GO_KEY` secret the job warns and skips.
+
+### What runs where
+
+The job checks out the trusted `main` branch (never PR code), installs the
+pinned Sych 0.3.0 release after checking its SHA-256, and reviews with
+[`scripts/sych-ci.yaml`](scripts/sych-ci.yaml) and the `cheap_go` profile.
+Repository policy comes from Sych's target tip, not from the pull request.
+Execution profiles are disabled, repository dependencies are not installed,
+and the SQLite state lives only in the temporary runner directory. The review
+bundle is uploaded as an artifact.
+
+The external
+[`scripts/sych-pr-review.py`](https://github.com/rogerok/flick-void/blob/70f0bc97e77cc7207317e5e3a70f40b9cb78666d/scripts/sych-pr-review.py)
+handler handles publication: it upserts one summary comment and deduplicates
+inline comments by finding fingerprint. CI downloads that file at commit
+`70f0bc97e77cc7207317e5e3a70f40b9cb78666d` and verifies its SHA-256 before the
+review step receives the provider key. The workflow runs `sych review` itself
+so it can re-check that the pull request is still open and that its head is the
+commit Sych reviewed; a moved head skips publication and the new head's own run
+takes over. It then calls the handler with `--from-json` to publish the
+already-reviewed report.
+
+Sych sends the pull request diff, changed files and repository policy to the
+configured OpenCode Go provider (model `deepseek-v4.1-flash`). CI does not
+execute PR code, install its dependencies, or store raw prompts and responses.
+
+Set the key once per repository in **Settings → Secrets and variables →
+Actions → New repository secret**: name `SYCH_OPENCODE_GO_KEY`, value from the
+OpenCode Go console. Do not commit it.
+
+### Local review
+
+Install Sych 0.3.0 and export the key plus a temporary SQLite path:
+
+```sh
+export SYCH_OPENCODE_GO_KEY=...
+export SYCH_DATABASE_URL="sqlite:///tmp/sych-local.db"
+sych config validate --repo .
+sych db migrate --config scripts/sych-ci.yaml
+sych review --config scripts/sych-ci.yaml --models cheap_go
+```
+
+The review command uses the policy at the target tip (`main`). While preparing
+a policy change that is not on `main` yet, review the committed policy under
+test with `--policy-ref HEAD`; use `--worktree` (and the same flags) to include
+uncommitted edits. Semantic analysis is on by default and downloads its pinned
+linters on first use; pass `--semantic off` for a quick model-only run.
+
 ## Architecture
 
 All extension logic is written in Flick 0.4.0 (`.fl`); JavaScript is limited
