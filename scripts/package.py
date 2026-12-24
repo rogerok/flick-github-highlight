@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
-"""Build the release extension directory and the Chrome Web Store ZIP.
+"""Build the release extension directories and ZIPs for Chrome and Firefox.
 
 Steps:
   1. `flick build --profile release` (the official Flick JS backend), then
      bundle the generated ES modules and the Flick runtime into one browser
-     IIFE with the pinned esbuild dev dependency.
-  2. Stage an allowlisted copy of the extension in dist/extension/:
-     manifest.json, the compiled Flick bundle, start.js, highlight.css,
-     icons and the license notices.
-  3. Write a deterministic ZIP (fixed timestamps, sorted entries, manifest
+     IIFE with the pinned esbuild dev dependency, targeting Chrome 111 and
+     Firefox 140.
+  2. Stage an allowlisted copy of the extension in dist/extension/ (Chrome)
+     and dist/firefox/ (the same files with Gecko metadata added to the
+     manifest): manifest.json, the compiled Flick bundle, start.js,
+     highlight.css, icons and the license notices.
+  3. Write deterministic ZIPs (fixed timestamps, sorted entries, manifest
      at the archive root) to dist/flick-github-highlight-<version>.zip and
-     copy it to store/ for the owner's manual upload.
+     dist/flick-github-highlight-<version>-firefox.zip. Copy only the Chrome
+     ZIP to store/ for the owner's manual upload.
 
 Run from the repository root: python3 scripts/package.py
 """
@@ -29,7 +32,15 @@ ROOT = Path(__file__).resolve().parent.parent
 DIST = ROOT / "dist"
 EXT_SRC = ROOT / "extension"
 STAGE = DIST / "extension"
+DIST_FIREFOX = DIST / "firefox"
 ZIP_STAMP = (2000, 1, 1, 0, 0, 0)
+
+# Firefox-only manifest metadata. The UUID is the extension's stable Gecko ID.
+GECKO = {
+    "id": "{7563c8c2-0e8f-443e-9119-3bcf8436e7de}",
+    "strict_min_version": "140.0",
+    "data_collection_permissions": {"required": ["none"]},
+}
 
 # The exact files that ship in the store package (paths relative to dist/extension).
 INCLUDE = [
@@ -51,6 +62,44 @@ def run(cmd: list[str]) -> None:
     subprocess.run(cmd, cwd=ROOT, check=True)
 
 
+def stage_package(destination: Path, manifest_text: str | None) -> None:
+    if destination.exists():
+        shutil.rmtree(destination)
+    destination.mkdir(parents=True)
+
+    # The compiled Flick library (bundled with its runtime) becomes the content script.
+    shutil.copyfile(DIST / "flick-github-highlight.js", destination / "flick-github-highlight.js")
+    shutil.copyfile(EXT_SRC / "start.js", destination / "start.js")
+    shutil.copyfile(EXT_SRC / "highlight.css", destination / "highlight.css")
+    if manifest_text is None:
+        # Chrome ships the source manifest byte-for-byte; Firefox gets the derived one.
+        shutil.copyfile(EXT_SRC / "manifest.json", destination / "manifest.json")
+    else:
+        (destination / "manifest.json").write_text(manifest_text, encoding="utf-8")
+    shutil.copytree(EXT_SRC / "icons", destination / "icons")
+    shutil.copyfile(ROOT / "LICENSE", destination / "LICENSE")
+    shutil.copyfile(ROOT / "THIRD_PARTY_NOTICES.md", destination / "THIRD_PARTY_NOTICES.md")
+
+    staged = sorted(p.relative_to(destination).as_posix() for p in destination.rglob("*") if p.is_file())
+    missing = [name for name in INCLUDE if name not in staged]
+    extra = [name for name in staged if name not in INCLUDE]
+    if missing or extra:
+        raise SystemExit(f"staging mismatch in {destination}: missing={missing} extra={extra}")
+
+
+def write_zip(zip_path: Path, stage: Path) -> None:
+    if zip_path.exists():
+        zip_path.unlink()
+    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
+        for name in sorted(INCLUDE):
+            data = (stage / name).read_bytes()
+            info = zipfile.ZipInfo(name, date_time=ZIP_STAMP)
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.external_attr = (0o100644 << 16)
+            info.create_system = 3
+            archive.writestr(info, data)
+
+
 def main() -> int:
     run(["flick", "build", "--profile", "release"])
     run(
@@ -62,14 +111,15 @@ def main() -> int:
             "--bundle",
             "--format=iife",
             "--global-name=FlickGitHubHighlight",
-            "--target=chrome111",
+            "--target=chrome111,firefox140",
             "--minify",
             "--legal-comments=none",
             "--outfile=dist/flick-github-highlight.js",
         ]
     )
 
-    manifest = json.loads((EXT_SRC / "manifest.json").read_text(encoding="utf-8"))
+    manifest_text = (EXT_SRC / "manifest.json").read_text(encoding="utf-8")
+    manifest = json.loads(manifest_text)
     version = manifest["version"]
     package_version = json.loads((ROOT / "package.json").read_text(encoding="utf-8")).get("version")
     if package_version != version:
@@ -79,48 +129,28 @@ def main() -> int:
         )
         return 1
 
-    if STAGE.exists():
-        shutil.rmtree(STAGE)
-    STAGE.mkdir(parents=True)
+    firefox_manifest = dict(manifest)
+    firefox_manifest["browser_specific_settings"] = {"gecko": GECKO}
+    firefox_manifest_text = json.dumps(firefox_manifest, indent=2, ensure_ascii=False) + "\n"
 
-    # The compiled Flick library (bundled with its runtime) becomes the content script.
-    shutil.copyfile(DIST / "flick-github-highlight.js", STAGE / "flick-github-highlight.js")
-    shutil.copyfile(EXT_SRC / "start.js", STAGE / "start.js")
-    shutil.copyfile(EXT_SRC / "highlight.css", STAGE / "highlight.css")
-    shutil.copyfile(EXT_SRC / "manifest.json", STAGE / "manifest.json")
-    shutil.copytree(EXT_SRC / "icons", STAGE / "icons")
-    shutil.copyfile(ROOT / "LICENSE", STAGE / "LICENSE")
-    shutil.copyfile(ROOT / "THIRD_PARTY_NOTICES.md", STAGE / "THIRD_PARTY_NOTICES.md")
-
-    staged = sorted(p.relative_to(STAGE).as_posix() for p in STAGE.rglob("*") if p.is_file())
-    missing = [name for name in INCLUDE if name not in staged]
-    extra = [name for name in staged if name not in INCLUDE]
-    if missing or extra:
-        print(f"staging mismatch: missing={missing} extra={extra}", file=sys.stderr)
-        return 1
+    stage_package(STAGE, None)
+    stage_package(DIST_FIREFOX, firefox_manifest_text)
 
     zip_path = DIST / f"flick-github-highlight-{version}.zip"
-    if zip_path.exists():
-        zip_path.unlink()
-    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
-        for name in sorted(INCLUDE):
-            data = (STAGE / name).read_bytes()
-            info = zipfile.ZipInfo(name, date_time=ZIP_STAMP)
-            info.compress_type = zipfile.ZIP_DEFLATED
-            info.external_attr = (0o100644 << 16)
-            info.create_system = 3
-            archive.writestr(info, data)
+    write_zip(zip_path, STAGE)
+    firefox_zip_path = DIST / f"flick-github-highlight-{version}-firefox.zip"
+    write_zip(firefox_zip_path, DIST_FIREFOX)
 
     # Keep the owner-ready copy in store/ in sync with dist/.
     store_zip = ROOT / "store" / zip_path.name
     store_zip.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(zip_path, store_zip)
 
-    digest = hashlib.sha256(zip_path.read_bytes()).hexdigest()
-    print(f"staged {len(staged)} files in {STAGE}")
-    print(f"wrote {zip_path} ({zip_path.stat().st_size} bytes)")
-    print(f"wrote {store_zip} (same bytes)")
-    print(f"sha256 {digest}")
+    print(f"staged {len(INCLUDE)} files in {STAGE}")
+    print(f"staged {len(INCLUDE)} files in {DIST_FIREFOX}")
+    for path in (zip_path, store_zip, firefox_zip_path):
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        print(f"wrote {path} ({path.stat().st_size} bytes, sha256 {digest})")
     return 0
 
 

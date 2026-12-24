@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Verify the shippable extension package.
+"""Verify the shippable Chrome and Firefox extension packages.
 
 Checks the manifest (MV3, version, scope, no permissions/UI/background),
-staged files, icon dimensions, byte equality of the compiled bundle, the ZIP
-layout and manifest-at-root, forbidden code (eval/new Function/remote
-imports/network APIs), CSS-only highlight paints, and a small secret scan.
+the Firefox Gecko metadata, staged files, identical shared assets, icon
+dimensions, byte equality of the compiled bundle, ZIP layout, ordering and
+manifest-at-root, forbidden code (eval/new Function/remote imports/network
+APIs), CSS-only highlight paints, and a small secret scan.
 
 Run from the repository root: python3 scripts/check.py
 """
@@ -20,6 +21,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DIST = ROOT / "dist"
 STAGE = DIST / "extension"
+FIREFOX_STAGE = DIST / "firefox"
 EXT_SRC = ROOT / "extension"
 
 EXPECTED = {
@@ -33,6 +35,11 @@ EXPECTED = {
     "icons/icon-128.png",
     "LICENSE",
     "THIRD_PARTY_NOTICES.md",
+}
+EXPECTED_GECKO = {
+    "id": "{7563c8c2-0e8f-443e-9119-3bcf8436e7de}",
+    "strict_min_version": "140.0",
+    "data_collection_permissions": {"required": ["none"]},
 }
 HIGHLIGHT_NAMES = [
     "flick-gh-comment",
@@ -120,27 +127,71 @@ def check_manifest(manifest: dict, label: str) -> None:
     check("minimum_chrome_version" not in manifest, f"{label}: no artificial minimum Chrome version")
 
 
+def check_firefox_manifest(chrome: dict, firefox: dict) -> None:
+    label = "dist/firefox/manifest.json"
+    check_manifest(firefox, label)
+    check(
+        firefox.get("browser_specific_settings") == {"gecko": EXPECTED_GECKO},
+        f"{label}: browser_specific_settings must be exactly {EXPECTED_GECKO}",
+    )
+    without_gecko = {key: value for key, value in firefox.items() if key != "browser_specific_settings"}
+    check(without_gecko == chrome, f"{label}: must equal extension/manifest.json plus Gecko metadata only")
+
+
+def check_zip(zip_file: Path, stage: Path, label: str) -> None:
+    check(zip_file.is_file(), f"{label}: {zip_file.name} is missing: run scripts/package.py")
+    if not (zip_file.is_file() and stage.is_dir()):
+        return
+    with zipfile.ZipFile(zip_file) as archive:
+        names = archive.namelist()
+        check(
+            names == sorted(EXPECTED),
+            f"{label}: ZIP entries must be the exact allowlist in sorted order, got {names}",
+        )
+        check("manifest.json" in names, f"{label}: manifest.json must be at the ZIP root")
+        check(all(not name.startswith("/") and ".." not in name.split("/") for name in names), f"{label}: ZIP contains an unsafe path")
+        for name in names:
+            if name in EXPECTED:
+                check(archive.read(name) == (stage / name).read_bytes(), f"{label}: ZIP entry {name} differs from {stage.name}/")
+        infos = archive.infolist()
+        check(all(info.date_time == (2000, 1, 1, 0, 0, 0) for info in infos), f"{label}: ZIP timestamps are not the fixed deterministic stamp")
+    size = zip_file.stat().st_size
+    check(size < 5 * 1024 * 1024, f"{label}: ZIP is unexpectedly large ({size} bytes)")
+
+
 def main() -> int:
     manifest = json.loads((EXT_SRC / "manifest.json").read_text(encoding="utf-8"))
     check_manifest(manifest, "extension/manifest.json")
+    check("browser_specific_settings" not in manifest, "extension/manifest.json must stay Chrome-only")
     version = manifest["version"]
+    bundle_path = DIST / "flick-github-highlight.js"
 
-    # Staged extension directory.
-    check(STAGE.is_dir(), "dist/extension is missing: run scripts/package.py")
-    if STAGE.is_dir():
-        staged = {p.relative_to(STAGE).as_posix() for p in STAGE.rglob("*") if p.is_file()}
-        check(staged == EXPECTED, f"dist/extension file set differs: missing={sorted(EXPECTED - staged)} extra={sorted(staged - EXPECTED)}")
-        staged_manifest = json.loads((STAGE / "manifest.json").read_text(encoding="utf-8"))
-        check(staged_manifest == manifest, "dist/extension/manifest.json differs from extension/manifest.json")
-        check((STAGE / "flick-github-highlight.js").read_bytes() == (DIST / "flick-github-highlight.js").read_bytes(), "compiled bundle differs from dist/flick-github-highlight.js")
-        check((STAGE / "start.js").read_bytes() == (EXT_SRC / "start.js").read_bytes(), "start.js differs from source")
-        check((STAGE / "highlight.css").read_bytes() == (EXT_SRC / "highlight.css").read_bytes(), "highlight.css differs from source")
+    # Staged extension directories.
+    for stage, label in ((STAGE, "dist/extension"), (FIREFOX_STAGE, "dist/firefox")):
+        check(stage.is_dir(), f"{label} is missing: run scripts/package.py")
+        if not stage.is_dir():
+            continue
+        staged = {p.relative_to(stage).as_posix() for p in stage.rglob("*") if p.is_file()}
+        check(staged == EXPECTED, f"{label} file set differs: missing={sorted(EXPECTED - staged)} extra={sorted(staged - EXPECTED)}")
+        staged_manifest = json.loads((stage / "manifest.json").read_text(encoding="utf-8"))
+        if stage == STAGE:
+            check(staged_manifest == manifest, "dist/extension/manifest.json differs from extension/manifest.json")
+        else:
+            check_firefox_manifest(manifest, staged_manifest)
+        if bundle_path.is_file():
+            check((stage / "flick-github-highlight.js").read_bytes() == bundle_path.read_bytes(), f"{label}: compiled bundle differs from dist/flick-github-highlight.js")
+        check((stage / "start.js").read_bytes() == (EXT_SRC / "start.js").read_bytes(), f"{label}: start.js differs from source")
+        check((stage / "highlight.css").read_bytes() == (EXT_SRC / "highlight.css").read_bytes(), f"{label}: highlight.css differs from source")
         for size in (16, 32, 48, 128):
-            staged_icon = STAGE / f"icons/icon-{size}.png"
+            staged_icon = stage / f"icons/icon-{size}.png"
             check(staged_icon.exists() and png_size(staged_icon) == (size, size), f"icons/icon-{size}.png must be {size}x{size}")
         for name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
-            check((STAGE / name).is_file(), f"dist/extension/{name} missing")
-            check((ROOT / name).read_bytes() == (STAGE / name).read_bytes(), f"dist/extension/{name} differs from source")
+            check((stage / name).is_file(), f"{label}/{name} missing")
+            check((ROOT / name).read_bytes() == (stage / name).read_bytes(), f"{label}/{name} differs from source")
+
+    if STAGE.is_dir() and FIREFOX_STAGE.is_dir():
+        for name in sorted(EXPECTED - {"manifest.json"}):
+            check((STAGE / name).read_bytes() == (FIREFOX_STAGE / name).read_bytes(), f"dist/firefox/{name} differs from dist/extension/{name}")
 
     if (EXT_SRC / "icons").is_dir():
         for size in (16, 32, 48, 128):
@@ -149,7 +200,6 @@ def main() -> int:
     check((ROOT / "store/icon.png").is_file() and png_size(ROOT / "store/icon.png") == (128, 128), "store/icon.png must be 128x128")
 
     # Compiled JavaScript: no forbidden constructs or remote code.
-    bundle_path = DIST / "flick-github-highlight.js"
     check(bundle_path.is_file(), "dist/flick-github-highlight.js missing: run scripts/package.py")
     if bundle_path.is_file():
         bundle = bundle_path.read_text(encoding="utf-8")
@@ -174,25 +224,17 @@ def main() -> int:
     # Formatter/attribute-free bootstrap: the extension has no inline HTML.
     check((EXT_SRC / "manifest.json").suffix == ".json", "manifest path")
 
-    # The store ZIP: manifest at the root, exact file set, deterministic entries, byte equality.
+    # The ZIPs: manifest at the root, exact file set/order, deterministic entries, byte equality.
     zip_path = DIST / f"flick-github-highlight-{version}.zip"
-    check(zip_path.is_file(), f"{zip_path.name} is missing: run scripts/package.py")
-    if zip_path.is_file() and STAGE.is_dir():
-        with zipfile.ZipFile(zip_path) as archive:
-            names = archive.namelist()
-            check(sorted(names) == sorted(EXPECTED), f"ZIP entries differ: {names}")
-            check("manifest.json" in names, "manifest.json must be at the ZIP root")
-            check(all(not name.startswith("/") and ".." not in name.split("/") for name in names), "ZIP contains an unsafe path")
-            for name in names:
-                check(archive.read(name) == (STAGE / name).read_bytes(), f"ZIP entry {name} differs from dist/extension")
-            infos = archive.infolist()
-            check(all(info.date_time == (2000, 1, 1, 0, 0, 0) for info in infos), "ZIP timestamps are not the fixed deterministic stamp")
-        size = zip_path.stat().st_size
-        check(size < 5 * 1024 * 1024, f"ZIP is unexpectedly large ({size} bytes)")
+    firefox_zip_path = DIST / f"flick-github-highlight-{version}-firefox.zip"
+    check_zip(zip_path, STAGE, "Chrome ZIP")
+    check_zip(firefox_zip_path, FIREFOX_STAGE, "Firefox ZIP")
+    if zip_path.is_file():
         store_zip = ROOT / "store" / zip_path.name
         check(store_zip.is_file(), f"store/{zip_path.name} is missing: run scripts/package.py")
         if store_zip.is_file():
             check(store_zip.read_bytes() == zip_path.read_bytes(), f"store/{zip_path.name} differs from dist/{zip_path.name}")
+    check(not (ROOT / "store" / firefox_zip_path.name).exists(), f"store/{firefox_zip_path.name} must not exist: the store copy stays Chrome-only")
 
     # Secret scan over shipped and authored text files.
     scanned = [
@@ -207,6 +249,10 @@ def main() -> int:
     ]
     if STAGE.is_dir():
         scanned += [STAGE / name for name in EXPECTED if name.endswith((".js", ".json", ".css", ".md"))]
+    if FIREFOX_STAGE.is_dir():
+        scanned += [FIREFOX_STAGE / name for name in EXPECTED if name.endswith((".js", ".json", ".css", ".md"))]
+    if (ROOT / "tests/firefox.mjs").is_file():
+        scanned.append(ROOT / "tests/firefox.mjs")
     for path in scanned:
         if not path.is_file():
             continue

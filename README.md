@@ -3,7 +3,8 @@
 Syntax highlighting for the [Flick](https://flick-lang.dev/) programming
 language on `github.com`. The extension is written in Flick 0.4.0 and colors
 the Flick code GitHub shows as plain text using the browser's CSS Custom
-Highlight API — without rewriting, wrapping or replacing GitHub's DOM.
+Highlight API — without rewriting, wrapping or replacing GitHub's DOM. It
+ships for Chrome 111+ and Firefox desktop 140+.
 
 ![Flick Syntax for GitHub on a .fl file in light theme](store/screenshots/blob-light.png)
 
@@ -45,9 +46,23 @@ manifest scope or user-visible features.
 
 ## Install
 
-The extension is not yet published on the Chrome Web Store; version 0.1.1 is
-prepared for the owner's manual submission. Until it is listed, load the
-unpacked extension:
+The extension is not yet published on the Chrome Web Store or on
+addons.mozilla.org; version 0.1.1 is prepared for manual submission.
+`python3 scripts/package.py` (see [Build](#build)) produces two unpacked
+folders and matching ZIPs:
+
+| Browser | Unpacked folder | ZIP |
+| - | - | - |
+| Chrome | `dist/extension/` | `dist/flick-github-highlight-0.1.1.zip` |
+| Firefox | `dist/firefox/` | `dist/flick-github-highlight-0.1.1-firefox.zip` |
+
+Every package has `manifest.json` at its root. The Firefox package contains
+the same extension plus `browser_specific_settings.gecko` in the manifest:
+stable ID `{7563c8c2-0e8f-443e-9119-3bcf8436e7de}`,
+`strict_min_version: "140.0"`, and
+`data_collection_permissions.required: ["none"]`.
+
+### Chrome
 
 1. Download the latest release ZIP from
    <https://github.com/rogerok/flick-github-highlight/releases> (or build it
@@ -59,10 +74,32 @@ unpacked extension:
 4. Open any `.fl` file, `.fl` diff, or a Markdown `flick` block on
    `https://github.com` and reload the page if it was already open.
 
-Requires a Chromium-based browser with the CSS Custom Highlight API
-(Chrome 105+; the package targets Chrome 111+). Chrome's branded builds ignore
-`--load-extension`; use Developer mode or Chrome for Testing for automated
-tests.
+Requires Chrome 111+ (a Chromium browser with the CSS Custom Highlight API).
+Chrome's branded builds ignore `--load-extension`; use Developer mode or
+Chrome for Testing for automated tests.
+
+### Firefox
+
+Requires Firefox desktop 140+ (the CSS Custom Highlight API is available from
+Firefox 140; the bundle targets `firefox140`). The Firefox package is
+unsigned and is loaded as a temporary add-on:
+
+1. Build or unzip the Firefox package (or use `dist/firefox` after a local
+   build).
+2. Open `about:debugging#/runtime/this-firefox`.
+3. Click **Load Temporary Add-on…** and select `dist/firefox/manifest.json`.
+4. Allow the extension's site access for `https://github.com` if it is not
+   granted automatically: open `about:addons`, select **Flick Syntax for
+   GitHub**, open **Permissions** and enable the `github.com` host permission.
+   Temporary installs do not show installation-time permission prompts. Then
+   open or reload a `github.com` tab.
+5. Temporary add-ons are removed when Firefox exits; repeat these steps after
+   a restart.
+
+For a permanent install or distribution, Mozilla must sign the extension
+through addons.mozilla.org (AMO). Signing and AMO submission are not part of
+this repository build; submit the Firefox ZIP to AMO for signing. The
+extension itself makes no network requests.
 
 ## Usage
 
@@ -71,7 +108,9 @@ installed, highlights appear automatically on supported GitHub surfaces and
 update as GitHub's single-page navigation and lazy-loaded diff chunks render
 new content. Toggling GitHub's theme changes the colors automatically.
 
-To stop it, disable or remove the extension in `chrome://extensions`.
+To stop it, disable or remove the extension in `chrome://extensions` (Chrome)
+or remove the temporary add-on in `about:debugging#/runtime/this-firefox`
+(Firefox).
 
 For example, a fenced block like this in any README, issue or pull request on
 GitHub is highlighted:
@@ -97,35 +136,42 @@ Prerequisites: Flick CLI 0.4.0 on `PATH`, Node.js 24, pnpm 12, Python 3.
 pnpm install --frozen-lockfile   # pinned runtime, esbuild and test tools
 flick install --locked           # pinned std and js packages
 flick test                       # lexer unit tests
-python3 scripts/package.py       # release build + dist/extension + store ZIP
-python3 scripts/check.py         # manifest, package, bundle and hygiene checks
+python3 scripts/package.py       # release build + dist/extension + dist/firefox + ZIPs
+python3 scripts/check.py         # manifest/package/bundle/hygiene checks for both
 ```
 
 `scripts/package.py` runs the official Flick 0.4.0 JS backend
 (`flick build --profile release`), producing ES modules in `dist/`, then
 bundles them with the pinned `@flick-lang/runtime` into one browser IIFE with
-the pinned esbuild dev dependency. The result is staged in `dist/extension/`
-(ready for **Load unpacked**) and zipped deterministically to
-`dist/flick-github-highlight-0.1.1.zip` with `manifest.json` at the archive
-root. `flick.lock` pins Flick dependencies; `pnpm-lock.yaml` pins the
-JavaScript toolchain.
+the pinned esbuild dev dependency, targeting `chrome111,firefox140`. The
+result is staged twice: `dist/extension/` for Chrome (**Load unpacked**) and
+`dist/firefox/` for Firefox with the Gecko metadata added to the manifest.
+Each stage is zipped deterministically with `manifest.json` at the archive
+root: `dist/flick-github-highlight-0.1.1.zip` (also copied to `store/` for the
+Chrome Web Store upload) and
+`dist/flick-github-highlight-0.1.1-firefox.zip` (not copied to `store/`).
+`flick.lock` pins Flick dependencies; `pnpm-lock.yaml` pins the JavaScript
+toolchain.
 
 Icons: `node scripts/make-icons.mjs` (or
 `CHROME_PATH=/path/to/chrome node scripts/make-icons.mjs`) rasterizes the
 official Flick icon into `extension/icons/` and `store/icon.png`.
 
-`scripts/package.py` also copies the deterministic ZIP to `store/` so the
+`scripts/package.py` copies the deterministic Chrome ZIP to `store/` so the
 owner-ready upload and the build output stay identical. The Chrome Web Store
 listing text, permission justifications, manual submission steps, release
-notes and full verification record live in [`store/`](store/).
+notes and full verification record live in [`store/`](store/). The Firefox
+ZIP stays in `dist/` and is ready to submit to AMO for signing.
 
 ## Test
 
 ```sh
 flick test                         # 19 lexer tests
-python3 scripts/check.py           # package / static checks
+python3 scripts/check.py           # package / static checks for both browsers
 CHROME_PATH=/path/to/chrome-for-testing/chrome xvfb-run -a -s '-screen 0 1600x1000x24' \
   node tests/live.mjs              # real-Chrome end-to-end verification
+FIREFOX_PATH=/path/to/firefox \
+  node tests/firefox.mjs           # real-Firefox end-to-end verification
 ```
 
 `tests/live.mjs` loads `dist/extension` into Chrome for Testing, visits live
@@ -138,6 +184,19 @@ and the deleted-`/*` React diff regression. It also writes the store
 screenshots. The current suite has **118** checks; the latest measured
 evidence is recorded in
 [`store/verification.md`](store/verification.md).
+
+`tests/firefox.mjs` starts `FIREFOX_PATH` headless with a disposable profile,
+installs `dist/firefox/` as a temporary add-on through raw WebDriver BiDi
+(`webExtension.install`), checks that the returned ID equals the manifest's
+stable Gecko ID, and verifies the installed content script on live github.com
+pages: the `.fl` blob, README `flick` fence, PR files, fixture commit and
+compare diffs, native `CSS.highlights` ranges, painted pixels, unchanged text
+and markup, selection across a rescan, fresh ranges after DOM replacement, and
+the `.fln`, `.flick`, raw.githubusercontent.com and search negative controls.
+It uses the same live URLs as `tests/live.mjs` and needs network access to
+github.com. It was verified on Firefox 140.0, 146.0.1 and 151.0 (52 checks).
+Signing and AMO submission are not covered; unsigned temporary installs are
+removed on restart.
 
 ## Code review with Sych
 
@@ -221,7 +280,7 @@ to inline-FFI bindings for primitive browser APIs and a two-line bootstrap.
 | `src/Main.fl` | Entry point: first scan, debounced rescan on DOM/SPA changes. |
 | `extension/highlight.css` | `::highlight(...)` paints using GitHub's syntax palette variables. |
 | `extension/start.js` | Minimal bootstrap that calls the compiled `main` once. |
-| `extension/manifest.json` | MV3 manifest: content script only on `https://github.com/*`, no permissions, no background, no UI. |
+| `extension/manifest.json` | Chrome `manifest.json`: MV3, content script only on `https://github.com/*`, no permissions, no background, no UI. `scripts/package.py` adds the Firefox-only `browser_specific_settings.gecko` metadata for `dist/firefox/`. |
 
 At runtime the content script keeps no DOM references between scans: every
 rescan recomputes surfaces and ranges from the live DOM, so React re-renders,
@@ -251,6 +310,11 @@ only deletes its own `flick-gh-*` entries from `CSS.highlights`.
   update.
 - **No user interface in v0.1.1.** No popup, options, palette choice, storage
   or background worker.
+- **Firefox is temporary unless signed.** Firefox desktop 140+ is supported;
+  unsigned temporary installs are removed when Firefox exits. Permanent
+  installation and distribution require Mozilla signing through AMO, which is
+  not part of this build. Firefox below 140 is unsupported because it lacks the
+  CSS Custom Highlight API.
 - **Color coverage.** Only token classes with a CSS rule are painted;
   punctuation and whitespace stay GitHub's default color.
 
@@ -265,7 +329,10 @@ computes highlights locally. See [PRIVACY.md](PRIVACY.md).
 The manifest declares no `permissions` or `host_permissions`. The single
 content script matches `https://github.com/*`, which Chrome shows as permission
 to read and change data on github.com. The script reads displayed code and
-registers CSS highlights; it does not modify site data or page DOM.
+registers CSS highlights; it does not modify site data or page DOM. Firefox
+treats the content-script match as a host permission request, so its host
+access for `github.com` may need to be allowed in `about:addons` after a
+temporary install.
 
 ## Roadmap
 
