@@ -71,6 +71,13 @@ def main() -> int:
 
     manifest = json.loads((EXT_SRC / "manifest.json").read_text(encoding="utf-8"))
     version = manifest["version"]
+    package_version = json.loads((ROOT / "package.json").read_text(encoding="utf-8")).get("version")
+    if package_version != version:
+        print(
+            f"version mismatch: extension/manifest.json is {version}, package.json is {package_version}",
+            file=sys.stderr,
+        )
+        return 1
 
     if STAGE.exists():
         shutil.rmtree(STAGE)

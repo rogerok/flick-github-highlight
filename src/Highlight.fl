@@ -4,6 +4,9 @@
 module Highlight exposing (registry_names, apply)
 
 import Browser
+import Chunk
+import EqHash
+import HashMap
 import Lexer exposing (Token, TokenKind(..))
 import Surfaces exposing (Piece, Surface)
 
@@ -43,15 +46,35 @@ let name_of category =
   | Attribute -> Some "flick-gh-attribute"
   | Punctuation -> None
 
-piece_for_start : Int -> List Piece -> Option Piece
+piece_for_start : Int -> Chunk.Chunk Piece -> Option Piece
 let piece_for_start offset pieces =
-  List.find (fun piece -> offset >= piece.start && offset < piece.stop) pieces
+  let count = Chunk.size pieces
+  let mut low = 0
+  let mut high = count
+  while low < high do
+    let middle = (low + high) / 2
+    match Chunk.get middle pieces with
+    | Some piece -> if piece.stop <= offset then low = middle + 1 else high = middle
+    | None -> high = middle
+  match Chunk.get low pieces with
+  | Some piece -> if piece.start <= offset && offset < piece.stop then Some piece else None
+  | None -> None
 
-piece_for_stop : Int -> List Piece -> Option Piece
+piece_for_stop : Int -> Chunk.Chunk Piece -> Option Piece
 let piece_for_stop offset pieces =
-  List.find (fun piece -> offset > piece.start && offset <= piece.stop) pieces
+  let count = Chunk.size pieces
+  let mut low = 0
+  let mut high = count
+  while low < high do
+    let middle = (low + high) / 2
+    match Chunk.get middle pieces with
+    | Some piece -> if piece.stop < offset then low = middle + 1 else high = middle
+    | None -> high = middle
+  match Chunk.get low pieces with
+  | Some piece -> if piece.start < offset && offset <= piece.stop then Some piece else None
+  | None -> None
 
-token_range : List Piece -> Token -> Option JsValue
+token_range : Chunk.Chunk Piece -> Token -> Option JsValue
 let token_range pieces token =
   match piece_for_start token.start pieces with
   | Some first ->
@@ -68,22 +91,42 @@ let token_range pieces token =
     )
   | None -> None
 
-surface_ranges : Surface -> List (String, JsValue)
-let surface_ranges surface =
-  Lexer.lex surface.text
-  |> List.filter_map (fun token -> do {
-    name <- name_of token.category
-    range <- token_range surface.pieces token
-    Some (name, range)
-  })
+type alias Buckets = HashMap.HashMap EqHash.Canonical String (Chunk.Chunk JsValue)
 
-apply_name : String -> List (String, JsValue) -> Unit
-let apply_name name pairs =
-  let ranges =
-    List.filter_map (fun (candidate, range) -> if candidate == name then Some range else None) pairs
-  if List.is_empty ranges then Browser.highlight_delete name else Browser.highlight_set name ranges
+empty_buckets : Buckets
+let empty_buckets = HashMap.empty
+
+add_range : String -> JsValue -> Buckets -> Buckets
+let add_range name range buckets =
+  let existing = Option.with_default Chunk.empty (HashMap.get name buckets)
+  HashMap.insert name (Chunk.append range existing) buckets
+
+add_surface_ranges : Buckets -> Surface -> Buckets
+let add_surface_ranges buckets surface =
+  let pieces = Chunk.from_list surface.pieces
+  List.fold_left
+    (fun acc token ->
+      match name_of token.category with
+      | Some name ->
+        (
+          match token_range pieces token with
+          | Some range -> add_range name range acc
+          | None -> acc
+        )
+      | None -> acc
+    )
+    buckets
+    (Lexer.lex surface.text)
+
+apply_name : String -> Buckets -> Unit
+let apply_name name buckets =
+  let ranges = Option.with_default Chunk.empty (HashMap.get name buckets)
+  if Chunk.is_empty ranges then
+    Browser.highlight_delete name
+  else
+    Browser.highlight_set name (Chunk.to_list ranges)
 
 apply : List Surface -> Unit
 let apply surfaces =
-  let pairs = List.flat_map surface_ranges surfaces
-  List.fold_left (fun _ name -> apply_name name pairs) () registry_names
+  let buckets = List.fold_left add_surface_ranges empty_buckets surfaces
+  List.fold_left (fun _ name -> apply_name name buckets) () registry_names

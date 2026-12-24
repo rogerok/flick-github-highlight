@@ -22,9 +22,30 @@ dark, dimmed and high-contrast themes. The extension only colors text GitHub
 left plain: blocks that already contain syntax markup and files other than
 `.fl` are skipped.
 
+## v0.1.1 bug-fix release
+
+Version 0.1.1 fixes two release-blocking defects found after v0.1.0 was
+published:
+
+- **Performance:** the old token-to-text mapping searched every text piece
+  for every token and filtered all highlight pairs once per name (quadratic).
+  It now binary-searches ordered text pieces and groups ranges by highlight
+  name in one pass. In the repeatable 20/60/120/240 KB real-Chrome benchmark
+  on the live `.fl` blob page, median refresh timings (including the 150 ms
+  debounce) went from 196/315/604/1961 ms to 194/258/371/631 ms.
+- **Diff isolation:** React diff surfaces were concatenated across hunk and
+  old/new-side boundaries, so a deleted `/*` could turn added Flick code into
+  a comment. Each React diff is now scanned per file, hunk and side, with
+  shared context included once; the legacy diff path is unchanged.
+
+The live regression suite now covers idempotent rescans, selection/copy
+preservation across rescans, the 20–240 KB benchmark, and a deleted-comment
+diff fixture cloned from live React diff rows. v0.1.1 changes no permissions,
+manifest scope or user-visible features.
+
 ## Install
 
-The extension is not yet published on the Chrome Web Store; version 0.1.0 is
+The extension is not yet published on the Chrome Web Store; version 0.1.1 is
 prepared for the owner's manual submission. Until it is listed, load the
 unpacked extension:
 
@@ -45,7 +66,7 @@ tests.
 
 ## Usage
 
-There is no UI, popup, options page or keyboard shortcut in v0.1.0. Once
+There is no UI, popup, options page or keyboard shortcut in v0.1.1. Once
 installed, highlights appear automatically on supported GitHub surfaces and
 update as GitHub's single-page navigation and lazy-loaded diff chunks render
 new content. Toggling GitHub's theme changes the colors automatically.
@@ -85,7 +106,7 @@ python3 scripts/check.py         # manifest, package, bundle and hygiene checks
 bundles them with the pinned `@flick-lang/runtime` into one browser IIFE with
 the pinned esbuild dev dependency. The result is staged in `dist/extension/`
 (ready for **Load unpacked**) and zipped deterministically to
-`dist/flick-github-highlight-0.1.0.zip` with `manifest.json` at the archive
+`dist/flick-github-highlight-0.1.1.zip` with `manifest.json` at the archive
 root. `flick.lock` pins Flick dependencies; `pnpm-lock.yaml` pins the
 JavaScript toolchain.
 
@@ -111,8 +132,11 @@ CHROME_PATH=/path/to/chrome-for-testing/chrome xvfb-run -a -s '-screen 0 1600x10
 GitHub `.fl` blob, Markdown, PR, commit and compare pages, and verifies
 visible paint (pixel colors against GitHub's palette), DOM unchanged, no
 console errors, no extension network requests, theme switching, SPA
-navigation and rescan after mutations. It also writes the store screenshots.
-The latest measured evidence is recorded in
+navigation, rescan after mutations, idempotent rescan after `turbo:load`,
+selection and `Ctrl+C` copy preservation, the 20–240 KB refresh benchmark,
+and the deleted-`/*` React diff regression. It also writes the store
+screenshots. The current suite has **118** checks; the latest measured
+evidence is recorded in
 [`store/verification.md`](store/verification.md).
 
 ## Architecture
@@ -124,8 +148,8 @@ to inline-FFI bindings for primitive browser APIs and a two-line bootstrap.
 | - | - |
 | `src/Lexer.fl` | Original lexical scanner (no third-party highlighting engine): comments (line, doc, nested block), strings (normal, raw, triple, escapes, `\{...}` interpolation holes), char literals vs loop labels, decimal/float/hex/oct/bin/bigint/underscored numbers, reserved and contextual keywords, capitalized names, function/member/value classification, operators, punctuation, attributes, placeholders. A single pass over UTF-16 code units, stack-safe through a trampoline. |
 | `src/Browser.fl` | Thin inline-FFI primitives: `querySelectorAll`, node traversal, `Range`, `CSS.highlights`, timer and `MutationObserver`/SPA event wiring. Nothing here reads network or storage. |
-| `src/Surfaces.fl` | Finds the three surfaces, joins rendered lines with mapped synthetic newlines, groups diff lines per hunk/side, skips already-highlighted or non-`.fl` content, caps huge inputs. |
-| `src/Highlight.fl` | Maps tokens linearly to UTF-16 `Range` boundaries and registers 12 namespaced `Highlight` objects. |
+| `src/Surfaces.fl` | Finds the three surfaces, joins rendered lines with mapped synthetic newlines, groups diff lines per hunk and side in both the legacy and current React diff DOM, skips already-highlighted or non-`.fl` content, caps huge inputs. |
+| `src/Highlight.fl` | Binary-searches ordered text pieces for each token's UTF-16 `Range` boundaries, groups ranges by highlight name in one pass and registers 12 namespaced `Highlight` objects. |
 | `src/Main.fl` | Entry point: first scan, debounced rescan on DOM/SPA changes. |
 | `extension/highlight.css` | `::highlight(...)` paints using GitHub's syntax palette variables. |
 | `extension/start.js` | Minimal bootstrap that calls the compiled `main` once. |
@@ -157,7 +181,7 @@ only deletes its own `flick-gh-*` entries from `CSS.highlights`.
   time; the selectors cover the legacy diff DOM and the current React diff DOM
   as observed in December 2026. A GitHub redesign may require a selector
   update.
-- **No user interface in v0.1.0.** No popup, options, palette choice, storage
+- **No user interface in v0.1.1.** No popup, options, palette choice, storage
   or background worker.
 - **Color coverage.** Only token classes with a CSS rule are painted;
   punctuation and whitespace stay GitHub's default color.
@@ -177,8 +201,9 @@ registers CSS highlights; it does not modify site data or page DOM.
 
 ## Roadmap
 
-- **v0.1.1 (planned, not in this release):** additional syntax palettes and a
-  small popup for choosing the palette, stored locally.
+- **v0.1.2 (planned, not in this release):** additional syntax palettes and a
+  small popup for choosing the palette, stored locally. v0.1.1 is the
+  bug-fix release described above.
 
 ## Credits and license
 

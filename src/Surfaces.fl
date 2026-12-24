@@ -241,6 +241,78 @@ let clean_label label =
   |> String.replace_all "\u{200E}" ""
   |> String.replace_all "\u{200F}" ""
 
+// The React diff DOM exposes each line as a .diff-text-inner inside a code
+// wrapper: code.addition / code.deletion for changed sides, plain code for
+// context. Hunk headers are code.diff-text-cell.hunk and muted lines carry
+// color-fg-muted. Walk elements in document order and flush at each hunk
+// header and side switch, like the legacy diff walk.
+
+type alias NewWalk = {
+  current : Chunk.Chunk JsValue
+  previous : Int
+  runs : List (Chunk.Chunk JsValue)
+}
+
+closest_hunk_header : JsValue -> Bool
+let closest_hunk_header element =
+  match Browser.closest ".diff-text-cell.hunk" element with
+  | Some _ -> true
+  | None -> false
+
+new_line_element : JsValue -> Bool
+let new_line_element element =
+  not (Browser.has_class "diff-text-cell" element)
+    && not (closest_hunk_header element)
+    && not (Browser.has_class "color-fg-muted" element)
+
+new_line_side : JsValue -> Int
+let new_line_side line =
+  match Browser.closest "code.deletion" line with
+  | Some _ -> -1
+  | None ->
+    (
+      match Browser.closest "code.addition" line with
+      | Some _ -> 1
+      | None -> 0
+    )
+
+flush_new_run : NewWalk -> NewWalk
+let flush_new_run walk =
+  if Chunk.size walk.current == 0 then
+    ({ ...walk; previous = 0 })
+  else
+    ({
+      current = Chunk.empty
+      previous = 0
+      runs = List.append walk.runs [walk.current]
+    })
+
+walk_new_line : NewWalk -> JsValue -> NewWalk
+let walk_new_line walk line =
+  let side = new_line_side line
+  let side_switch = side != 0 && walk.previous != 0 && side != walk.previous
+  if Chunk.size walk.current > 0 && side_switch then
+    ({
+      current = Chunk.from_list [line]
+      previous = side
+      runs = List.append walk.runs [walk.current]
+    })
+  else
+    ({
+      ...walk
+      current = Chunk.append line walk.current
+      previous = (if side != 0 then side else walk.previous)
+    })
+
+walk_new_element : NewWalk -> JsValue -> NewWalk
+let walk_new_element walk element =
+  if Browser.has_class "diff-text-cell" element then
+    flush_new_run walk
+  else if new_line_element element then
+    walk_new_line walk element
+  else
+    walk
+
 new_region_surfaces : JsValue -> List Surface
 let new_region_surfaces region =
   let label =
@@ -255,13 +327,20 @@ let new_region_surfaces region =
   if not (String.ends_with ".fl" label) then
     []
   else
-    let lines =
-      Browser.query_all_in ".diff-text-inner" region
-      |> List.filter (fun line -> not (Browser.has_class "color-fg-muted" line))
+    let elements = Browser.query_all_in ".diff-text-cell.hunk, .diff-text-inner" region
+    let lines = List.filter new_line_element elements
     if List.is_empty lines || List.any (fun line -> not (line_is_plain line)) lines then
       []
     else
-      keep_sized (surface_of_lines lines)
+      let start = { current = Chunk.empty; previous = 0; runs = [] }
+      let walk = flush_new_run (List.fold_left walk_new_element start elements)
+      List.flat_map
+        (fun run ->
+          match surface_of_lines (Chunk.to_list run) with
+          | Some surface -> keep_sized (Some surface)
+          | None -> []
+        )
+        walk.runs
 
 new_diff_surfaces : Unit -> List Surface
 let new_diff_surfaces () =

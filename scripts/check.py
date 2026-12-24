@@ -95,7 +95,7 @@ def png_size(path: Path) -> tuple[int, int]:
 def check_manifest(manifest: dict, label: str) -> None:
     check(manifest.get("manifest_version") == 3, f"{label}: manifest_version must be 3")
     check(manifest.get("name") == "Flick Syntax for GitHub", f"{label}: name")
-    check(manifest.get("version") == "0.1.0", f"{label}: version must be 0.1.0")
+    check(manifest.get("version") == "0.1.1", f"{label}: version must be 0.1.1")
     check(
         manifest.get("description") == "Syntax highlighting for Flick (.fl) files and code blocks on GitHub.",
         f"{label}: description",

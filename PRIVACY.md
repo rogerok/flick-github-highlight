@@ -1,7 +1,7 @@
 # Privacy Policy — Flick Syntax for GitHub
 
-**Effective date:** 2026-12-23
-**Extension version:** 0.1.0
+**Effective date:** 2026-12-24
+**Extension version:** 0.1.1
 
 Flick Syntax for GitHub does not collect, store, share, or transmit any
 personal data or any other data.
@@ -48,8 +48,10 @@ with extensions other than `.fl` are outside the extension's scope.
 ## Changes
 
 Any future version that changes these practices (for example the planned
-palette selector in v0.1.1) will update this policy and its store listing
-before release.
+palette selector and popup in v0.1.2) will update this policy and its store
+listing before release. Version 0.1.1 is a bug-fix release that changes only
+how the extension computes highlight ranges; it adds no permissions, storage,
+network access or data collection.
 
 ## Contact
 

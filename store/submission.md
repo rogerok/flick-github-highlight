@@ -1,14 +1,15 @@
-# Submitting Flick Syntax for GitHub v0.1.0 to the Chrome Web Store
+# Submitting Flick Syntax for GitHub v0.1.1 to the Chrome Web Store
 
 The owner (`rogerok`) performs the upload and clicks **Submit**. Nothing in
-this repository uploads to the Chrome Web Store automatically, and v0.1.0 has
-not been submitted yet.
+this repository uploads to the Chrome Web Store automatically, and v0.1.1 has
+not been submitted yet. v0.1.1 is the bug-fix release that supersedes v0.1.0
+for submission; the v0.1.0 tag and release remain unchanged in history.
 
 ## Before starting
 
 - Chrome Web Store developer account: registered (owner's account).
-- Package: `store/flick-github-highlight-0.1.0.zip`
-  - SHA-256: `fa609cc5fd5c554beee5e5832938afbf7bb13d61a8c36c4ce4a3271982fa0d1b`
+- Package: `store/flick-github-highlight-0.1.1.zip` (18,866 bytes)
+  - SHA-256: `6fd68762d54e75bd3f84d3d3028dafb23fe5b40635f7df246d798c9ecbef27fa`
   - Manifest at the archive root; 10 files: `manifest.json`,
     `flick-github-highlight.js`, `start.js`, `highlight.css`,
     `icons/icon-{16,32,48,128}.png`, `LICENSE`, `THIRD_PARTY_NOTICES.md`.
@@ -27,15 +28,15 @@ not been submitted yet.
 ## Steps
 
 1. **Confirm the release is public.** Open
-   <https://github.com/rogerok/flick-github-highlight/releases/tag/v0.1.0>
+   <https://github.com/rogerok/flick-github-highlight/releases/tag/v0.1.1>
    and check that the ZIP, screenshots and tag are present. Confirm the ZIP
    hash if you downloaded it from the release:
-   `sha256sum flick-github-highlight-0.1.0.zip`.
+   `sha256sum flick-github-highlight-0.1.1.zip`.
 2. **Open the Developer Dashboard** at
    <https://chrome.google.com/webstore/devconsole> with the owner's account,
    and choose **Add new item**.
-3. **Upload** `store/flick-github-highlight-0.1.0.zip`. The dashboard should
-   read `Flick Syntax for GitHub`, version `0.1.0`, from the manifest. Do not
+3. **Upload** `store/flick-github-highlight-0.1.1.zip`. The dashboard should
+   read `Flick Syntax for GitHub`, version `0.1.1`, from the manifest. Do not
    add any permission that is not already in the manifest.
 4. **Store listing tab.** Fill:
    - Name, summary and detailed description from `listing.md`.
@@ -62,7 +63,7 @@ not been submitted yet.
    the listing.
 10. **After approval:** add the public store URL to `README.md`, the GitHub
     release description and this repository's About section. Until approval,
-    keep saying that the extension is not yet on the store and that v0.1.0 is
+    keep saying that the extension is not yet on the store and that v0.1.1 is
     installed by loading `dist/extension/` (or the unzipped release) with
     **Load unpacked**.
 
@@ -90,6 +91,6 @@ CHROME_PATH=/path/to/chrome-for-testing/chrome xvfb-run -a -s '-screen 0 1600x10
 ```
 
 `tests/live.mjs` writes fresh screenshots and `dist/live-report.json`, and must
-end with `77/77 checks passed`. If you regenerate the screenshots after a
+end with `118/118 checks passed`. If you regenerate the screenshots after a
 GitHub visual change, inspect them and commit the updated
 `store/screenshots/*.png` before uploading a new package.

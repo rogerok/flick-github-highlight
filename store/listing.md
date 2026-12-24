@@ -1,4 +1,4 @@
-# Chrome Web Store listing — Flick Syntax for GitHub 0.1.0
+# Chrome Web Store listing — Flick Syntax for GitHub 0.1.1
 
 The owner uploads the package and clicks **Submit** manually. This file holds
 copy-ready values for the Developer Dashboard. Everything is in English.
@@ -9,7 +9,7 @@ copy-ready values for the Developer Dashboard. Everything is in English.
 | - | - |
 | Name | `Flick Syntax for GitHub` |
 | Short description (summary) | `Syntax highlighting for Flick (.fl) files and code blocks on GitHub.` |
-| Version | `0.1.0` (read from the uploaded manifest) |
+| Version | `0.1.1` (read from the uploaded manifest) |
 | Category | Developer Tools |
 | Language | English |
 | Price | Free |
@@ -45,7 +45,7 @@ GitHub currently displays Flick source as plain text. This extension colors it w
 
 Highlights use colors from GitHub's own syntax palette, so they follow the light, dark, dimmed and high-contrast theme selected on GitHub. They are painted with the browser's CSS Custom Highlight API. The extension never rewrites, replaces, wraps or alters GitHub's code DOM or text, skips blocks that GitHub has already syntax-highlighted, and never processes files that are not .fl.
 
-Version 0.1.0 is intentionally small. There is no popup, options page, background service worker, storage or permission request. The extension runs only on https://github.com/*, reads only the Flick code already displayed on the page, and does all of its work locally. It makes no network requests and collects, stores and transmits no data. GitHub Enterprise hosts, raw.githubusercontent.com, GitHub search results, .flick files and .fln files are outside its scope.
+Version 0.1.1 is a small bug-fix release. It adds no popup, options page, background service worker, storage or permission request. The extension runs only on https://github.com/*, reads only the Flick code already displayed on the page, and does all of its work locally. It makes no network requests and collects, stores and transmits no data. Version 0.1.1 corrects highlight performance on large files and isolates diff hunks and sides so a deleted comment cannot affect added code. GitHub Enterprise hosts, raw.githubusercontent.com, GitHub search results, .flick files and .fln files are outside its scope. Additional syntax palettes and a popup are planned for v0.1.2, not this release.
 
 The extension is an independent project and is not affiliated with GitHub, Inc. or with the Flick language maintainers. Its icons are derived from the official Flick icon under the MIT license.
 
@@ -126,4 +126,4 @@ The Flick code is colored with GitHub's syntax colors in the current GitHub them
 - Do not claim the extension is available on the Chrome Web Store until the
   owner's submission has been approved and the listing URL exists.
 - Do not add permissions, a popup, options, storage or a background worker to
-  this v0.1.0 listing; those belong to the planned v0.1.1.
+  this v0.1.1 listing; those belong to the planned v0.1.2.
