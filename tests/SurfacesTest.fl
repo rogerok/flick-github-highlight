@@ -1,0 +1,311 @@
+module SurfacesTest
+
+import Chunk
+import Lexer exposing (TokenKind(..), lex)
+import Surfaces exposing (
+  SplitItem,
+  UnifiedItem,
+  clean_label,
+  group_split_runs,
+  group_unified_runs,
+  is_fl_blob_path,
+)
+import Test exposing (expect, to)
+
+u : String -> Int -> String -> UnifiedItem String
+let u hunk side text = { item = text; hunk = hunk; side = side }
+
+s : String -> Bool -> String -> SplitItem String
+let s hunk is_left text = { item = text; hunk = hunk; is_left = is_left }
+
+kind_name : TokenKind -> String
+let kind_name category =
+  match category with
+  | Comment -> "comment"
+  | DocComment -> "doc"
+  | StringLit -> "string"
+  | CharLit -> "char"
+  | NumberLit -> "number"
+  | BoolLit -> "bool"
+  | Keyword -> "keyword"
+  | TypeName -> "type"
+  | FunctionName -> "function"
+  | ValueName -> "value"
+  | MemberName -> "member"
+  | LabelName -> "label"
+  | Placeholder -> "placeholder"
+  | Operator -> "operator"
+  | Punctuation -> "punct"
+  | Attribute -> "attribute"
+
+lex_runs : List (List String) -> List (List String)
+let lex_runs runs =
+  List.map
+    (fun lines -> List.map (fun token -> kind_name token.category) (lex (String.join "\n" lines)))
+    runs
+
+build_alternating_unified : Int -> List (UnifiedItem Int)
+let build_alternating_unified count =
+  let mut i = 0
+  let mut built = Chunk.empty
+  while i < count do
+    let side = if i % 2 == 0 then -1 else 1
+    built = Chunk.append { item = i; hunk = "h1"; side = side } built
+    i = i + 1
+  Chunk.to_list built
+
+build_many_split_hunks : Int -> List (SplitItem Int)
+let build_many_split_hunks count =
+  let mut i = 0
+  let mut built = Chunk.empty
+  while i < count do
+    let hunk = "h" ++ show i
+    built = Chunk.append { item = i * 2; hunk = hunk; is_left = true } built
+    built = Chunk.append { item = i * 2 + 1; hunk = hunk; is_left = false } built
+    i = i + 1
+  Chunk.to_list built
+
+suite "surfaces" {
+  test "unified: empty input and hunk boundaries flush runs" {
+    expect (group_unified_runs ([] : List (UnifiedItem String))) |> to.equal []
+    expect
+      (group_unified_runs [
+        u "h1" 1 "/* unclosed",
+        u "h1" 1 "still comment",
+        u "h2" 1 "let visible = 1",
+        u "h3" 0 "let ctx = 2",
+      ])
+      |> to.equal [
+        ["/* unclosed", "still comment"],
+        ["let visible = 1"],
+        ["let ctx = 2"],
+      ]
+  }
+
+  test "unified: deletion and addition switches stay isolated (Scenario A)" {
+    let runs =
+      group_unified_runs [
+        u "h1" (-1) "/*",
+        u "h1" 1 "let greeting = \"Hello\"",
+        u "h1" (-1) "*/",
+      ]
+    expect runs |> to.equal [["/*"], ["let greeting = \"Hello\""], ["*/"]]
+    expect (lex_runs runs)
+      |> to.equal [
+        ["comment"],
+        ["keyword", "function", "operator", "string"],
+        ["operator", "operator"],
+      ]
+  }
+
+  test "unified: deletion to context flushes so deleted openers cannot swallow context" {
+    let runs =
+      group_unified_runs [
+        u "h1" (-1) "/* deleted opener",
+        u "h1" 0 "let kept = 1",
+        u "h1" 0 "let also_kept = 2",
+      ]
+    expect runs |> to.equal [["/* deleted opener"], ["let kept = 1", "let also_kept = 2"]]
+    expect (lex_runs runs)
+      |> to.equal [
+        ["comment"],
+        ["keyword", "function", "operator", "number", "keyword", "function", "operator", "number"],
+      ]
+
+    // Leaving deletion resets previous to 0, so a following addition or deletion
+    // continues seamlessly from the neutral context run.
+    expect
+      (group_unified_runs [
+        u "h1" (-1) "d1",
+        u "h1" 0 "c1",
+        u "h1" 1 "a1",
+        u "h1" 0 "c2",
+      ])
+      |> to.equal [["d1"], ["c1", "a1", "c2"]]
+
+    expect
+      (group_unified_runs [
+        u "h1" (-1) "d1",
+        u "h1" 0 "c1",
+        u "h1" (-1) "d2",
+      ])
+      |> to.equal [["d1"], ["c1", "d2"]]
+  }
+
+  test "unified: addition to context and context to changed sides stay continuous" {
+    // Context -> addition -> context -> addition remains one post-image run.
+    let add_runs =
+      group_unified_runs [
+        u "h1" 0 "let before = 0",
+        u "h1" 1 "/* open in addition",
+        u "h1" 0 "closed in context */",
+        u "h1" 1 "let after = 1",
+      ]
+    expect add_runs
+      |> to.equal [["let before = 0", "/* open in addition", "closed in context */", "let after = 1"]]
+
+    // Context -> deletion remains continuous when starting from neutral context.
+    let del_runs =
+      group_unified_runs [
+        u "h1" 0 "/* open in context",
+        u "h1" (-1) "deleted inside */",
+      ]
+    expect del_runs |> to.equal [["/* open in context", "deleted inside */"]]
+
+    // Addition -> context -> deletion still flushes on the deletion.
+    expect
+      (group_unified_runs [
+        u "h1" 1 "a1",
+        u "h1" 0 "c1",
+        u "h1" (-1) "d1",
+      ])
+      |> to.equal [["a1", "c1"], ["d1"]]
+  }
+
+  test "unified: Scenario B includes every shared context line once in place" {
+    let runs =
+      group_unified_runs [
+        u "h1" 0 "let context_before = 1",
+        u "h1" 1 "let added_b = 2",
+        u "h1" 0 "let context_after = 3",
+        u "h1" (-1) "let deleted_b = 4",
+        u "h1" 0 "let context_tail = 5",
+      ]
+    expect runs
+      |> to.equal [
+        ["let context_before = 1", "let added_b = 2", "let context_after = 3"],
+        ["let deleted_b = 4"],
+        ["let context_tail = 5"],
+      ]
+    expect (List.concat runs)
+      |> to.equal [
+        "let context_before = 1",
+        "let added_b = 2",
+        "let context_after = 3",
+        "let deleted_b = 4",
+        "let context_tail = 5",
+      ]
+  }
+
+  test "split: context rows separate left and right without inverting triple strings" {
+    expect (group_split_runs ([] : List (SplitItem String))) |> to.equal []
+    let runs =
+      group_split_runs [
+        s "h1" true "let s = \"\"\"",
+        s "h1" false "let s = \"\"\"",
+        s "h1" true "hello",
+        s "h1" false "hello",
+        s "h1" true "\"\"\"",
+        s "h1" false "\"\"\"",
+        s "h1" true "let after = 1",
+        s "h1" false "let after = 1",
+      ]
+    expect runs
+      |> to.equal [
+        ["let s = \"\"\"", "hello", "\"\"\"", "let after = 1"],
+        ["let s = \"\"\"", "hello", "\"\"\"", "let after = 1"],
+      ]
+    let expected_kinds = [
+      "keyword",
+      "function",
+      "operator",
+      "string",
+      "keyword",
+      "function",
+      "operator",
+      "number",
+    ]
+    expect (lex_runs runs) |> to.equal [expected_kinds, expected_kinds]
+  }
+
+  test "split: modified blocks keep left and right multi-line constructs independent" {
+    let runs =
+      group_split_runs [
+        s "h1" true "/* deleted comment",
+        s "h1" false "let added = \"\"\"",
+        s "h1" true "still deleted",
+        s "h1" false "multi line",
+        s "h1" true "end deleted */",
+        s "h1" false "\"\"\"",
+        s "h1" true "let old_tail = 1",
+        s "h1" false "let new_tail = 2",
+      ]
+    expect runs
+      |> to.equal [
+        ["/* deleted comment", "still deleted", "end deleted */", "let old_tail = 1"],
+        ["let added = \"\"\"", "multi line", "\"\"\"", "let new_tail = 2"],
+      ]
+    expect (lex_runs runs)
+      |> to.equal [
+        ["comment", "keyword", "function", "operator", "number"],
+        [
+          "keyword",
+          "function",
+          "operator",
+          "string",
+          "keyword",
+          "function",
+          "operator",
+          "number",
+        ],
+      ]
+  }
+
+  test "split: hunk boundaries flush both columns and skip empty columns" {
+    let runs =
+      group_split_runs [
+        s "h1" true "/* unclosed in hunk 1",
+        s "h1" false "let right_h1 = 1",
+        s "h2" true "let left_h2 = 2",
+        s "h2" false "let right_h2 = 3",
+        s "h3" true "let only_deleted = 4",
+        s "h4" false "let only_added = 5",
+      ]
+    expect runs
+      |> to.equal [
+        ["/* unclosed in hunk 1"],
+        ["let right_h1 = 1"],
+        ["let left_h2 = 2"],
+        ["let right_h2 = 3"],
+        ["let only_deleted = 4"],
+        ["let only_added = 5"],
+      ]
+    expect (lex_runs runs)
+      |> to.equal [
+        ["comment"],
+        ["keyword", "function", "operator", "number"],
+        ["keyword", "function", "operator", "number"],
+        ["keyword", "function", "operator", "number"],
+        ["keyword", "function", "operator", "number"],
+        ["keyword", "function", "operator", "number"],
+      ]
+  }
+
+  test "pure helpers: is_fl_blob_path and clean_label" {
+    expect (is_fl_blob_path "/rogerok/flick-github-highlight/blob/main/examples/demo.fl")
+      |> to.equal true
+    expect (is_fl_blob_path "/rogerok/flick-github-highlight/blame/main/src/Lexer.fl")
+      |> to.equal true
+    expect (is_fl_blob_path "/rogerok/flick-github-highlight/blob/main/tests/not-flick.fln")
+      |> to.equal false
+    expect (is_fl_blob_path "/rogerok/flick-github-highlight/blob/main/tests/not-flick.flick")
+      |> to.equal false
+    expect (is_fl_blob_path "/rogerok/flick-github-highlight/tree/main/demo.fl") |> to.equal false
+    expect (is_fl_blob_path "/search") |> to.equal false
+
+    expect (clean_label "  \u{200E}src/Surfaces.fl\u{200F} \n ") |> to.equal "src/Surfaces.fl"
+    expect (clean_label "\u{200E}a\u{200F}b\u{200E}.fl") |> to.equal "ab.fl"
+  }
+
+  test "stress: 2000 alternating runs accumulate linearly via Chunk" {
+    let unified_runs = group_unified_runs (build_alternating_unified 2000)
+    expect (List.length unified_runs) |> to.equal 2000
+    expect (List.head unified_runs) |> to.equal (Some [0])
+    expect (List.last unified_runs) |> to.equal (Some [1999])
+
+    let split_runs = group_split_runs (build_many_split_hunks 1000)
+    expect (List.length split_runs) |> to.equal 2000
+    expect (List.head split_runs) |> to.equal (Some [0])
+    expect (List.last split_runs) |> to.equal (Some [1999])
+  }
+}
