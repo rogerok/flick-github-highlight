@@ -1,0 +1,80 @@
+module MainTest
+
+import Main exposing (
+  RefreshPlan,
+  ScheduleAction(..),
+  idle_plan,
+  plan_refresh,
+  refresh_debounce_ms,
+  refresh_max_wait_ms,
+)
+import Test exposing (expect, to)
+
+step_schedule :
+  Float -> Bool -> Int -> RefreshPlan Int -> (Option Int, Option Float, RefreshPlan Int)
+let step_schedule now force next_handle state =
+  match plan_refresh now refresh_debounce_ms refresh_max_wait_ms force state with
+  | KeepTimer updated -> (None, None, updated)
+  | Reschedule req -> (req.cancel, Some req.delay, { ...req.next; timer = Some next_handle })
+
+suite "main scheduling" {
+  test "isolated burst debounces by 150ms with a 500ms maxWait deadline" {
+    let (cancel1, delay1, s1) = step_schedule 1000.0 false 1 (idle_plan : RefreshPlan Int)
+    expect cancel1 |> to.equal None
+    expect delay1 |> to.equal (Some 150.0)
+    expect s1.deadline |> to.equal 1500.0
+    expect s1.target_time |> to.equal 1150.0
+    expect s1.force |> to.equal false
+
+    let (cancel2, delay2, s2) = step_schedule 1050.0 false 2 s1
+    expect cancel2 |> to.equal (Some 1)
+    expect delay2 |> to.equal (Some 150.0)
+    expect s2.deadline |> to.equal 1500.0
+    expect s2.target_time |> to.equal 1200.0
+  }
+
+  test "continuous mutations cap at maxWait and avoid redundant rescheduling" {
+    let (_, _, s1) = step_schedule 1000.0 false 1 (idle_plan : RefreshPlan Int)
+    let (_, _, s2) = step_schedule 1100.0 false 2 s1
+    let (_, _, s3) = step_schedule 1200.0 false 3 s2
+    let (_, _, s4) = step_schedule 1300.0 false 4 s3
+
+    // At 1400ms, desired=1550ms is capped to deadline=1500ms (delay=100ms).
+    let (cancel5, delay5, s5) = step_schedule 1400.0 false 5 s4
+    expect cancel5 |> to.equal (Some 4)
+    expect delay5 |> to.equal (Some 100.0)
+    expect s5.target_time |> to.equal 1500.0
+
+    // Once target_time reached deadline, further mutations keep the existing timer.
+    let (cancel6, delay6, s6) = step_schedule 1450.0 false 6 s5
+    expect cancel6 |> to.equal None
+    expect delay6 |> to.equal None
+    expect s6.timer |> to.equal (Some 5)
+    expect s6.target_time |> to.equal 1500.0
+  }
+
+  test "pending forced refresh is never downgraded by non-forced mutations" {
+    let (_, _, s1) = step_schedule 1000.0 true 1 (idle_plan : RefreshPlan Int)
+    expect s1.force |> to.equal true
+
+    let (_, _, s2) = step_schedule 1050.0 false 2 s1
+    expect s2.force |> to.equal true
+
+    // Upgrading force=false -> force=true even on KeepTimer preserves force=true.
+    let (_, _, s3) = step_schedule 1000.0 false 10 (idle_plan : RefreshPlan Int)
+    let (_, _, s4) = step_schedule 1400.0 false 11 s3
+    let (cancel5, delay5, s5) = step_schedule 1450.0 true 12 s4
+    expect cancel5 |> to.equal None
+    expect delay5 |> to.equal None
+    expect s5.force |> to.equal true
+    expect s5.timer |> to.equal (Some 11)
+  }
+
+  test "delayed wake past deadline schedules immediately with 0ms delay" {
+    let (_, _, s1) = step_schedule 1000.0 false 1 (idle_plan : RefreshPlan Int)
+    let (cancel2, delay2, s2) = step_schedule 2000.0 false 2 s1
+    expect cancel2 |> to.equal (Some 1)
+    expect delay2 |> to.equal (Some 0.0)
+    expect s2.target_time |> to.equal 1500.0
+  }
+}
