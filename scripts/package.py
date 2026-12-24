@@ -12,8 +12,9 @@ Steps:
      highlight.css, icons and the license notices.
   3. Write deterministic ZIPs (fixed timestamps, sorted entries, manifest
      at the archive root) to dist/flick-github-highlight-<version>.zip and
-     dist/flick-github-highlight-<version>-firefox.zip. Copy only the Chrome
-     ZIP to store/ for the owner's manual upload.
+     dist/flick-github-highlight-<version>-firefox.zip. Built archives stay
+     in dist/ (gitignored) and are published via GitHub Releases / CI
+     artifacts rather than committed to git.
 
 Run from the repository root: python3 scripts/package.py
 """
@@ -139,17 +140,12 @@ def main() -> int:
     zip_path = DIST / f"flick-github-highlight-{version}.zip"
     write_zip(zip_path, STAGE)
 
-    # Keep the owner-ready copy in store/ in sync with dist/.
-    store_zip = ROOT / "store" / zip_path.name
-    store_zip.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(zip_path, store_zip)
-
     firefox_zip_path = DIST / f"flick-github-highlight-{version}-firefox.zip"
     write_zip(firefox_zip_path, DIST_FIREFOX)
 
     print(f"staged {len(INCLUDE)} files in {STAGE}")
     print(f"staged {len(INCLUDE)} files in {DIST_FIREFOX}")
-    for path in (zip_path, store_zip, firefox_zip_path):
+    for path in (zip_path, firefox_zip_path):
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
         print(f"wrote {path} ({path.stat().st_size} bytes, sha256 {digest})")
     return 0

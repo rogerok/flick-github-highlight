@@ -8,14 +8,16 @@ for submission; the v0.1.0 tag and release remain unchanged in history.
 ## Before starting
 
 - Chrome Web Store developer account: registered (owner's account).
-- Package: `store/flick-github-highlight-0.1.1.zip` (18,866 bytes)
-  - SHA-256: `6fd68762d54e75bd3f84d3d3028dafb23fe5b40635f7df246d798c9ecbef27fa`
+- Package: `flick-github-highlight-<version>.zip` downloaded from the
+  corresponding GitHub Release (or built locally into `dist/` via
+  `python3 scripts/package.py`, verified with `python3 scripts/check.py` →
+  `OK: package checks passed`).
   - Manifest at the archive root; 10 files: `manifest.json`,
     `flick-github-highlight.js`, `start.js`, `highlight.css`,
     `icons/icon-{16,32,48,128}.png`, `LICENSE`, `THIRD_PARTY_NOTICES.md`.
-  - The same file is produced deterministically by
-    `python3 scripts/package.py`. `python3 scripts/check.py` must print
-    `OK: package checks passed`.
+  - Verify the download against `SHA256SUMS.txt` attached to the release
+    (run from the directory containing both downloaded files):
+    `sha256sum -c --ignore-missing SHA256SUMS.txt`.
 - Listing copy, permission justifications, privacy answers, review notes:
   [`listing.md`](listing.md).
 - Icon: `store/icon.png` (128 × 128).
@@ -35,8 +37,9 @@ for submission; the v0.1.0 tag and release remain unchanged in history.
 2. **Open the Developer Dashboard** at
    <https://chrome.google.com/webstore/devconsole> with the owner's account,
    and choose **Add new item**.
-3. **Upload** `store/flick-github-highlight-0.1.1.zip`. The dashboard should
-   read `Flick Syntax for GitHub`, version `0.1.1`, from the manifest. Do not
+3. **Upload** `flick-github-highlight-<version>.zip` (downloaded from the
+   GitHub Release or built into `dist/`). The dashboard should read
+   `Flick Syntax for GitHub` and the release version from the manifest. Do not
    add any permission that is not already in the manifest.
 4. **Store listing tab.** Fill:
    - Name, summary and detailed description from `listing.md`.

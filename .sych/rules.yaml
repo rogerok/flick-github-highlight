@@ -142,16 +142,15 @@ rules:
         - "scripts/package.py"
         - "scripts/check.py"
         - "extension/**"
-        - "store/*.zip"
         - "README.md"
-    statement: "The Chrome and Firefox release packages are self-contained ZIPs whose root contains `manifest.json` and exactly the allowlisted extension files, built deterministically by `scripts/package.py`; the Chrome `store/` copy must stay byte-identical to the build output and Firefox ZIPs are never copied to `store/`."
-    rationale: "README.md Install requires `manifest.json` at the root of the unpacked folder/ZIP; the Chrome store ZIP is the owner-ready upload while Firefox ships `dist/flick-github-highlight-<version>-firefox.zip`, and scripts/check.py plus CI enforce the layout, byte equality, freshness, fixed timestamps and size bound."
+    statement: "The Chrome and Firefox release packages are self-contained ZIPs whose root contains `manifest.json` and exactly the allowlisted extension files, built deterministically by `scripts/package.py` into `dist/`; no binary ZIPs are committed under `store/`."
+    rationale: "README.md Install requires `manifest.json` at the root of the unpacked folder/ZIP; release artifacts are built deterministically into `dist/` and published via GitHub Releases / CI artifacts, and `scripts/check.py` enforces layout, byte equality, fixed timestamps, size bound and absence of committed `store/*.zip`."
     contract_refs:
       - ".sych/contracts/highlight-invariants.md"
     acceptance:
       evidence_kinds:
         - source
       criteria:
-        - "`scripts/package.py` stages only `manifest.json`, `flick-github-highlight.js`, `start.js`, `highlight.css`, the four icons, `LICENSE` and `THIRD_PARTY_NOTICES.md` into `dist/extension/` (Chrome) and `dist/firefox/` (Firefox, with `browser_specific_settings.gecko` added to `manifest.json` and all other assets byte-identical); it writes deterministic ZIPs (`dist/flick-github-highlight-<version>.zip` and `dist/flick-github-highlight-<version>-firefox.zip`) with sorted entries and timestamp `(2000,1,1,0,0,0)`, then copies only the Chrome ZIP to `store/`."
-        - "`dist/extension/`, `dist/firefox/` and both ZIPs contain `manifest.json` at the root and no extra or missing files; ZIP entries match their staged directories byte-for-byte, `store/flick-github-highlight-<version>.zip` matches the Chrome build output (and stays fresh in git via CI `git diff --exit-code store/`), and no Firefox ZIP exists in `store/`."
+        - "`scripts/package.py` stages only `manifest.json`, `flick-github-highlight.js`, `start.js`, `highlight.css`, the four icons, `LICENSE` and `THIRD_PARTY_NOTICES.md` into `dist/extension/` (Chrome) and `dist/firefox/` (Firefox, with `browser_specific_settings.gecko` added to `manifest.json` and all other assets byte-identical); it writes deterministic ZIPs (`dist/flick-github-highlight-<version>.zip` and `dist/flick-github-highlight-<version>-firefox.zip`) with sorted entries and timestamp `(2000,1,1,0,0,0)`."
+        - "`dist/extension/`, `dist/firefox/` and both ZIPs contain `manifest.json` at the root and no extra or missing files; ZIP entries match their staged directories byte-for-byte, and `scripts/check.py` rejects any committed `store/*.zip`."
         - "Both ZIPs and extensions stay standalone: loading or running them needs no network, remote import or runtime download (see HL-02)."

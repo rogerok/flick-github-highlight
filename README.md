@@ -147,21 +147,34 @@ the pinned esbuild dev dependency, targeting `chrome111,firefox140`. The
 result is staged twice: `dist/extension/` for Chrome (**Load unpacked**) and
 `dist/firefox/` for Firefox with the Gecko metadata added to the manifest.
 Each stage is zipped deterministically with `manifest.json` at the archive
-root: `dist/flick-github-highlight-0.1.1.zip` (also copied to `store/` for the
-Chrome Web Store upload) and
-`dist/flick-github-highlight-0.1.1-firefox.zip` (not copied to `store/`).
-`flick.lock` pins Flick dependencies; `pnpm-lock.yaml` pins the JavaScript
-toolchain.
+root: `dist/flick-github-highlight-<version>.zip` for Chrome and
+`dist/flick-github-highlight-<version>-firefox.zip` for Firefox. Binary ZIPs
+are not committed to git (`store/*.zip` is gitignored); published packages live
+in [GitHub Releases](https://github.com/rogerok/flick-github-highlight/releases)
+and CI workflow artifacts. `flick.lock` pins Flick dependencies;
+`pnpm-lock.yaml` pins the JavaScript toolchain.
 
 Icons: `node scripts/make-icons.mjs` (or
 `CHROME_PATH=/path/to/chrome node scripts/make-icons.mjs`) rasterizes the
 official Flick icon into `extension/icons/` and `store/icon.png`.
 
-`scripts/package.py` copies the deterministic Chrome ZIP to `store/` so the
-owner-ready upload and the build output stay identical. The Chrome Web Store
-listing text, permission justifications, manual submission steps, release
-notes and full verification record live in [`store/`](store/). The Firefox
-ZIP stays in `dist/` and is ready to submit to AMO for signing.
+The Chrome Web Store listing text, permission justifications, manual submission
+steps, icon and screenshots live in [`store/`](store/).
+
+### Automated builds and one-click GitHub Releases
+
+- [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs `flick run ci`,
+  `scripts/package.py`, `scripts/check.py` and `node tests/dom.mjs` on every
+  push to `main` and pull request, uploading both Chrome and Firefox ZIPs as
+  the `extension-packages` workflow artifact.
+- [`.github/workflows/release.yml`](.github/workflows/release.yml) cuts and
+  publishes a release in one click from **Actions → Release → Run workflow**
+  on `main` (`patch` / `minor` / `major`): it bumps the version via
+  `scripts/bump.py` (`extension/manifest.json`, `package.json`, `PRIVACY.md`),
+  runs the full verify chain, commits and pushes the `vX.Y.Z` tag, generates
+  `SHA256SUMS.txt`, and publishes the GitHub Release with both browser ZIPs,
+  checksums and store screenshots attached. It also runs on manual `vX.Y.Z` tag
+  pushes or with `bump: existing-tag`.
 
 ## Test
 
