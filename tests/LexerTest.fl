@@ -197,4 +197,53 @@ suite "lexer" {
     expect (kinds "\"x = \\{a\nlet y = 1")
       |> to.equal ["string", "keyword", "function", "operator", "number"]
   }
+
+  test "optional field access and member names over contextual keywords" {
+    expect (kinds "addr.?city") |> to.equal ["value", "punct", "operator", "member"]
+    expect (kinds "List.map .?city xs")
+      |> to.equal ["type", "punct", "member", "punct", "operator", "member", "value"]
+    expect (kinds "r.loop { x }")
+      |> to.equal ["value", "punct", "member", "punct", "value", "punct"]
+    expect (kinds "x.and // a <- b")
+      |> to.equal ["value", "punct", "member", "comment"]
+    expect (kinds "r._1") |> to.equal ["value", "punct", "member"]
+  }
+
+  test "contextual keyword word boundaries and comments" {
+    expect (kinds "let x = while // do something")
+      |> to.equal ["keyword", "function", "operator", "value", "comment"]
+    expect (kinds "while x do_something")
+      |> to.equal ["value", "value", "value"]
+    expect (kinds "while x == \" do \"")
+      |> to.equal ["value", "value", "operator", "string"]
+    expect (kinds "while s != \"end\" do step ()")
+      |> to.equal ["keyword", "value", "operator", "string", "keyword", "function", "punct", "punct"]
+    expect (kinds "let and = x // a <- b")
+      |> to.equal ["keyword", "function", "operator", "value", "comment"]
+    expect (kinds "let unpack = x // a as b")
+      |> to.equal ["keyword", "function", "operator", "value", "comment"]
+  }
+
+  test "metadata words only highlight inside foreign blocks" {
+    expect (kinds "cancel task_id") |> to.equal ["value", "value"]
+    expect (kinds "optional value") |> to.equal ["value", "value"]
+    expect (kinds "let run () =\n  cancel task_id\n  optional value")
+      |> to.equal ["keyword", "function", "punct", "punct", "operator", "value", "value", "value", "value"]
+    expect (kinds "foreign pure by_id from inline \"x\"\n  nullable")
+      |> to.equal ["keyword", "keyword", "function", "keyword", "keyword", "string", "keyword"]
+  }
+
+  test "function sites versus record fields and parenthesized arguments" {
+    expect (kinds "describe : Shape -> String")
+      |> to.equal ["function", "punct", "type", "operator", "type"]
+    expect (kinds "type alias Draft = {\n  chunks : Int\n  offset : Int\n}")
+      |> to.equal ["keyword", "keyword", "type", "operator", "punct", "value", "punct", "type", "value", "punct", "type", "punct"]
+    expect (kinds "let f a (b) = a")
+      |> to.equal ["keyword", "function", "value", "punct", "value", "punct", "operator", "value"]
+  }
+
+  test "triple-quoted strings ending in four or more quotes" {
+    expect (describe "\"\"\"\n  say \"hi\"\"\"\" ++ x")
+      |> to.equal "string@0-17 operator@18-20 value@21-22"
+  }
 }

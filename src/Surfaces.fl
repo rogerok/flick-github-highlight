@@ -1,9 +1,9 @@
 /// Finds the Flick code GitHub shows as plain text and turns it into the
 /// text plus per-text-node offset pieces the lexer works on. Scans only
-/// known surfaces: fenced `flick` blocks, `.fl` blob lines, and `.fl` file
-/// diffs in the legacy and the current commit-diff DOM. Surfaces whose
-/// lines already contain markup (syntax spans), and non-`.fl` files, are
-/// skipped.
+/// known surfaces: fenced `flick` blocks, `.fl` blob and blame lines, and
+/// `.fl` file diffs in the legacy and the current commit-diff DOM. Surfaces
+/// whose lines already contain GitHub syntax markup (`pl-*`), and non-`.fl`
+/// files, are skipped.
 module Surfaces exposing (Surface, Piece, collect)
 
 import Browser
@@ -13,92 +13,116 @@ type alias Piece = { node : JsValue; start : Int; stop : Int }
 
 type alias Surface = { text : String; pieces : List Piece }
 
+max_surface_chars : Int
+let max_surface_chars = 300000
+
 type alias Draft = {
   chunks : Chunk.Chunk String
   pieces : Chunk.Chunk Piece
   offset : Int
   started : Bool
+  overflow : Bool
 }
 
 empty_draft : Draft
-let empty_draft = { chunks = Chunk.empty; pieces = Chunk.empty; offset = 0; started = false }
+let empty_draft = {
+  chunks = Chunk.empty
+  pieces = Chunk.empty
+  offset = 0
+  started = false
+  overflow = false
+}
 
 add_raw : String -> Draft -> Draft
 let add_raw text draft =
-  if String.length text == 0 then
+  let width = String.length text
+  if draft.overflow || width == 0 then
     draft
+  else if draft.offset + width > max_surface_chars then
+    ({ ...draft; overflow = true })
   else
     ({
       ...draft
       chunks = Chunk.append text draft.chunks
-      offset = draft.offset + String.length text
+      offset = draft.offset + width
     })
 
 add_text_node : Draft -> JsValue -> Draft
 let add_text_node draft node =
-  let value = Browser.node_value node
-  let width = String.length value
-  if width == 0 then
+  if draft.overflow then
     draft
   else
-    ({
-      ...draft
-      chunks = Chunk.append value draft.chunks
-      pieces =
-        Chunk.append { node = node; start = draft.offset; stop = draft.offset + width } draft.pieces
-      offset = draft.offset + width
-    })
+    let value = Browser.node_value node
+    let width = String.length value
+    if width == 0 then
+      draft
+    else if draft.offset + width > max_surface_chars then
+      ({ ...draft; overflow = true })
+    else
+      ({
+        ...draft
+        chunks = Chunk.append value draft.chunks
+        pieces =
+          Chunk.append
+            { node = node; start = draft.offset; stop = draft.offset + width }
+            draft.pieces
+        offset = draft.offset + width
+      })
 
-text_nodes : JsValue -> List JsValue
-let rec text_nodes node =
-  let node_kind = Browser.node_type node
-  if node_kind == 3 then
-    [node]
-  else if node_kind == 1 then
-    List.flat_map text_nodes (Browser.node_children node)
+append_text_nodes : Draft -> JsValue -> Draft
+let rec append_text_nodes draft node =
+  if draft.overflow then
+    draft
   else
-    []
-
-descendant_elements : JsValue -> List JsValue
-let rec descendant_elements node =
-  List.flat_map
-    (fun child ->
-      if Browser.node_type child == 1 then List.append [child] (descendant_elements child) else []
-    )
-    (Browser.node_children node)
+    let node_kind = Browser.node_type node
+    if node_kind == 3 then
+      add_text_node draft node
+    else if node_kind == 1 then
+      List.fold_left append_text_nodes draft (Browser.node_children node)
+    else
+      draft
 
 surface_of_draft : Draft -> Option Surface
 let surface_of_draft draft =
-  let text = String.join "" (Chunk.to_list draft.chunks)
-  if String.length text == 0 then
+  if draft.overflow || draft.offset == 0 then
     None
   else
-    Some { text = text; pieces = Chunk.to_list draft.pieces }
+    let text = String.join "" (Chunk.to_list draft.chunks)
+    if String.length text == 0 then
+      None
+    else
+      Some { text = text; pieces = Chunk.to_list draft.pieces }
 
 // One rendered code line: its text nodes, followed by a synthetic newline
 // unless it is the last line. No DOM text is changed.
 add_line : Draft -> JsValue -> Draft
 let add_line draft line =
-  let separated = if draft.started then add_raw "\n" draft else draft
-  let filled = List.fold_left add_text_node separated (text_nodes line)
-  ({ ...filled; started = true })
+  if draft.overflow then
+    draft
+  else
+    let separated = if draft.started then add_raw "\n" draft else draft
+    if separated.overflow then
+      separated
+    else
+      let filled = append_text_nodes separated line
+      ({ ...filled; started = true })
 
 surface_of_lines : List JsValue -> Option Surface
 let surface_of_lines lines =
   if List.is_empty lines then None else surface_of_draft (List.fold_left add_line empty_draft lines)
 
 surface_of_container : JsValue -> Option Surface
-let surface_of_container node =
-  surface_of_draft (List.fold_left add_text_node empty_draft (text_nodes node))
+let surface_of_container node = surface_of_draft (append_text_nodes empty_draft node)
 
-line_is_plain : JsValue -> Bool
-let line_is_plain line =
-  List.all
-    (fun child -> Browser.node_type child != 1 || Browser.tag_name child == "br")
-    (Browser.node_children line)
-
-max_surface_chars : Int
-let max_surface_chars = 300000
+// GitHub Linguist / PrettyLights syntax spans always carry `pl-*` classes,
+// whereas intra-line word-diff emphasis uses `<span class="x ...">` without
+// `pl-*`. Checking `pl-*` skips syntax-highlighted files while allowing
+// modified diff lines with word-diff spans.
+line_has_syntax : JsValue -> Bool
+let line_has_syntax node =
+  match Browser.query_first "[class^=\"pl-\"], [class*=\" pl-\"]" node with
+  | Some _ -> true
+  | None -> false
 
 keep_sized : Option Surface -> List Surface
 let keep_sized maybe_surface =
@@ -110,7 +134,9 @@ let keep_sized maybe_surface =
 
 plain_markdown : JsValue -> Bool
 let plain_markdown pre =
-  List.all (fun el -> Browser.tag_name el == "code") (descendant_elements pre)
+  match Browser.query_first ":not(code):not(br)" pre with
+  | Some _ -> false
+  | None -> true
 
 markdown_surfaces : Unit -> List Surface
 let markdown_surfaces () =
@@ -118,36 +144,30 @@ let markdown_surfaces () =
   |> List.filter plain_markdown
   |> List.flat_map (fun pre -> keep_sized (surface_of_container pre))
 
-// Blob view of a .fl file: React-rendered plain code lines.
+// Blob and blame views of a .fl file: React-rendered plain code lines.
 
 is_fl_blob_path : String -> Bool
-let is_fl_blob_path path = String.ends_with ".fl" path && String.contains "/blob/" path
+let is_fl_blob_path path =
+  String.ends_with ".fl" path && (String.contains "/blob/" path || String.contains "/blame/" path)
 
 blob_surfaces : String -> List Surface
 let blob_surfaces path =
   if is_fl_blob_path path then
-    let lines =
-      Browser.query_all ".react-file-line"
-      |> List.filter line_is_plain
-    keep_sized (surface_of_lines lines)
+    let lines = Browser.query_all ".react-file-line"
+    if List.is_empty lines || List.any line_has_syntax lines then
+      []
+    else
+      keep_sized (surface_of_lines lines)
   else
     []
 
 // Diffs. The legacy diff DOM wraps each .fl file in .file.js-file with
-// data-file-type=".fl"; rows are plain td.blob-code.js-file-line cells.
+// data-file-type=".fl"; rows are td.blob-code.js-file-line cells.
 // The current React commit diff wraps each file in a labelled region; lines
-// are plain .diff-text-inner divs.
+// are .diff-text-inner divs.
 
-plain_cell : JsValue -> Option JsValue
-let plain_cell cell =
-  let spans = Browser.query_all_in "span.blob-code-inner" cell
-  let content = Option.with_default cell (List.head spans)
-  if List.all
-    (fun child -> Browser.node_type child != 1 || Browser.tag_name child == "br")
-    (Browser.node_children content) then
-    Some content
-  else
-    None
+cell_content : JsValue -> JsValue
+let cell_content cell = Browser.query_first "span.blob-code-inner" cell |> Option.with_default cell
 
 cell_side : JsValue -> Int
 let cell_side cell =
@@ -202,19 +222,14 @@ legacy_file_surfaces : JsValue -> List Surface
 let legacy_file_surfaces container =
   let cells = Browser.query_all_in "td.blob-code.js-file-line" container
   let entries =
-    List.filter_map
-      (fun cell ->
-        match plain_cell cell with
-        | Some line ->
-          Some {
-            line = line
-            hunk = (Browser.closest_attr "tr" "data-hunk" cell |> Option.with_default "")
-            side = cell_side cell
-          }
-        | None -> None
-      )
+    List.map
+      (fun cell -> {
+        line = cell_content cell
+        hunk = (Browser.closest_attr "tr" "data-hunk" cell |> Option.with_default "")
+        side = cell_side cell
+      })
       cells
-  if List.length entries != List.length cells || List.is_empty entries then
+  if List.is_empty entries || List.any (fun entry -> line_has_syntax entry.line) entries then
     []
   else
     let start = { current = Chunk.empty; previous = 0; hunk = ""; runs = [] }
@@ -313,23 +328,37 @@ let walk_new_element walk element =
   else
     walk
 
+region_label : JsValue -> String
+let region_label region =
+  match Browser.attribute "aria-labelledby" region with
+  | Some raw ->
+    raw
+    |> String.replace_all "\t" " "
+    |> String.replace_all "\n" " "
+    |> String.replace_all "\r" " "
+    |> String.split " "
+    |> List.filter_map (fun id ->
+      if String.is_empty id then
+        None
+      else
+        match Browser.by_id id with
+        | Some heading ->
+          let text = clean_label (Browser.text_content heading)
+          if String.is_empty text then None else Some text
+        | None -> None
+    )
+    |> String.join " "
+  | None -> ""
+
 new_region_surfaces : JsValue -> List Surface
 let new_region_surfaces region =
-  let label =
-    match Browser.attribute "aria-labelledby" region with
-    | Some id ->
-      (
-        match Browser.by_id id with
-        | Some heading -> clean_label (Browser.text_content heading)
-        | None -> ""
-      )
-    | None -> ""
+  let label = region_label region
   if not (String.ends_with ".fl" label) then
     []
   else
     let elements = Browser.query_all_in ".diff-text-cell.hunk, .diff-text-inner" region
     let lines = List.filter new_line_element elements
-    if List.is_empty lines || List.any (fun line -> not (line_is_plain line)) lines then
+    if List.is_empty lines || List.any line_has_syntax lines then
       []
     else
       let start = { current = Chunk.empty; previous = 0; runs = [] }

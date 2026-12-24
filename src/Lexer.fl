@@ -136,6 +136,46 @@ let at_line_start src start =
     p = p - 1
   only_space
 
+at_col_zero : String -> Int -> Bool
+let at_col_zero src start = start == 0 || is_newline (code src (start - 1))
+
+line_start_of : String -> Int -> Int
+let line_start_of src pos =
+  let mut p = pos
+  while p > 0 && not (is_newline (code src (p - 1))) do p = p - 1
+  p
+
+line_indent : String -> Int -> Int
+let line_indent src line_start =
+  let n = String.length src
+  let mut p = line_start
+  while p < n && (code src p == 32 || code src p == 9) do p = p + 1
+  p - line_start
+
+in_foreign_metadata : String -> Int -> Bool
+let in_foreign_metadata src start =
+  let cur_line = line_start_of src start
+  let cur_indent = start - cur_line
+  if cur_indent <= 0 then
+    false
+  else
+    let mut line_end = cur_line
+    let mut result = false
+    let mut done = false
+    while not done && line_end > 0 do
+      let mut prev_end = line_end - 1
+      if prev_end > 0 && code src prev_end == 10 && code src (prev_end - 1) == 13 then
+        prev_end = prev_end - 1
+      let prev_start = line_start_of src prev_end
+      let first = prev_start + line_indent src prev_start
+      if first < prev_end then
+        let prev_indent = first - prev_start
+        if prev_indent < cur_indent then
+          result = starts src first "foreign" && not (is_ident_char (code src (first + 7)))
+          done = true
+      line_end = prev_start
+    result
+
 scan_line : String -> Int -> Int
 let scan_line src i = line_end_from src i
 
@@ -195,6 +235,7 @@ let scan_triple src i =
       p = if p + 2 > n then n else p + 2
     else if code src p == 34 && code src (p + 1) == 34 && code src (p + 2) == 34 then
       p = p + 3
+      while p < n && code src p == 34 do p = p + 1
       open = false
     else
       p = p + 1
@@ -485,11 +526,101 @@ let is_reserved word = List.contains word reserved_words
 is_metadata_word : String -> Bool
 let is_metadata_word word = List.contains word metadata_words
 
+// Code on the remainder of the line with `//` comments, block comments, and
+// quoted/char literal contents omitted so contextual checks ignore trivia.
+line_code : String -> Int -> String
+let line_code src start =
+  let limit = line_end_from src start
+  let mut p = start
+  let mut seg = start
+  let mut acc : Chunk.Chunk String = Chunk.empty
+  let mut stop_scan = false
+  while not stop_scan && p < limit do
+    let c = code src p
+    if c == 47 && code src (p + 1) == 47 then
+      if p > seg then acc = Chunk.append (String.slice seg p src) acc
+      seg = p
+      stop_scan = true
+    else if c == 47 && code src (p + 1) == 42 then
+      if p > seg then acc = Chunk.append (String.slice seg p src) acc
+      acc = Chunk.append " " acc
+      let next_p = scan_block src p
+      p = if next_p > limit then limit else next_p
+      seg = p
+    else if c == 34 then
+      if p > seg then acc = Chunk.append (String.slice seg p src) acc
+      acc = Chunk.append " " acc
+      p = p + 1
+      let mut in_str = true
+      while in_str && p < limit do
+        let sc = code src p
+        if sc == 92 then
+          p = if p + 2 > limit then limit else p + 2
+        else if sc == 34 then
+          in_str = false
+          p = p + 1
+        else
+          p = p + 1
+      seg = p
+    else if c == 39 then
+      match scan_char_end src p with
+      | Some next_p ->
+        if p > seg then acc = Chunk.append (String.slice seg p src) acc
+        acc = Chunk.append " " acc
+        p = if next_p > limit then limit else next_p
+        seg = p
+      | None -> p = p + 1
+    else
+      p = p + 1
+  if not stop_scan && p > seg then acc = Chunk.append (String.slice seg p src) acc
+  String.join "" (Chunk.to_list acc)
+
+// Whether a standalone `do` keyword appears on the rest of the line outside
+// strings, char literals, block comments, and before any `//` line comment.
+has_standalone_do : String -> Int -> Bool
+let has_standalone_do src start =
+  let limit = line_end_from src start
+  let mut p = start
+  let mut found = false
+  let mut stop_scan = false
+  while not found && not stop_scan && p < limit do
+    let c = code src p
+    if c == 34 then
+      p = p + 1
+      let mut in_str = true
+      while in_str && p < limit do
+        let sc = code src p
+        if sc == 92 then
+          p = if p + 2 > limit then limit else p + 2
+        else if sc == 34 then
+          in_str = false
+          p = p + 1
+        else
+          p = p + 1
+    else if c == 39 then
+      match scan_char_end src p with
+      | Some next_p -> p = if next_p > limit then limit else next_p
+      | None -> p = p + 1
+    else if c == 47 && code src (p + 1) == 47 then
+      stop_scan = true
+    else if c == 47 && code src (p + 1) == 42 then
+      let next_p = scan_block src p
+      p = if next_p > limit then limit else next_p
+    else if c == 100 && p + 1 < limit && code src (p + 1) == 111 then
+      let before = if p > start then code src (p - 1) else -1
+      let after = if p + 2 < limit then code src (p + 2) else -1
+      if not (is_ident_char before) && before != 46 && before != 39 && not (is_ident_char after) then
+        found = true
+      else
+        p = p + 1
+    else
+      p = p + 1
+  found
+
 contextual_keyword : String -> Int -> Int -> String -> Bool
 let contextual_keyword src start stop word =
   let next = next_non_space_char src stop
   let prev = prev_word src start
-  let line_text = String.slice stop (line_end_from src stop) src
   let owner_before_module =
     match prev_word_info src start with
     | Some ("module", module_start) -> prev_word src module_start
@@ -497,7 +628,7 @@ let contextual_keyword src start stop word =
   if List.contains word block_words then
     next == 123
   else if word == "while" then
-    String.contains " do" line_text
+    has_standalone_do src stop
   else if word == "private" then
     next_word src stop == Some "module"
   else if word == "alias" then
@@ -528,25 +659,31 @@ let contextual_keyword src start stop word =
   else if word == "require" || word == "ensure" then
     (at_line_start src start || prev == Some "where") && next == 40
   else if word == "and" then
-    String.contains "<-" line_text || next_word src stop == Some "type"
+    String.contains "<-" (line_code src stop) || next_word src stop == Some "type"
   else if word == "use" then
-    at_line_start src start && String.contains "<-" line_text
+    at_line_start src start && String.contains "<-" (line_code src stop)
   else if word == "unpack" then
-    String.contains " as " line_text
+    String.contains " as " (line_code src stop)
   else if word == "exists" then
-    is_letter_upper next && String.contains ":" line_text
+    is_letter_upper next && String.contains ":" (line_code src stop)
   else if word == "atomic" then
-    is_ident_start next && String.contains ":" line_text
+    is_ident_start next && String.contains ":" (line_code src stop)
   else if word == "return" then
-    prev_non_space_char src start == 124 && String.contains "->" line_text
+    prev_non_space_char src start == 124 && String.contains "->" (line_code src stop)
   else if word == "component" then
     at_line_start src start && is_ident_start next
   else if word == "server" then
     at_line_start src start && next_word src stop == Some "fn"
   else if word == "tail" || word == "abort" || word == "control" then
-    at_line_start src start && is_ident_start next && String.contains ":" line_text
+    at_line_start src start && is_ident_start next && String.contains ":" (line_code src stop)
   else
-    at_line_start src start && is_metadata_word word && (code src stop == 32 || code src stop == 9)
+    at_line_start src start
+      && is_metadata_word word
+      && in_foreign_metadata src start
+      && (code src stop == 32
+        || code src stop == 9
+        || is_newline (code src stop)
+        || code src stop == -1)
 
 digits_only : String -> Bool
 let digits_only s =
@@ -570,14 +707,58 @@ let is_placeholder_word word =
 
 is_member_site : String -> Int -> Bool
 let is_member_site src start =
-  start > 0 && code src (start - 1) == 46 && not (start > 1 && code src (start - 2) == 46)
+  let dot_member =
+    start > 0 && code src (start - 1) == 46 && not (start > 1 && code src (start - 2) == 46)
+  let opt_member =
+    start > 1
+      && code src (start - 1) == 63
+      && code src (start - 2) == 46
+      && not (start > 2 && code src (start - 3) == 46)
+  dot_member || opt_member
+
+call_prefix_words : List String
+let call_prefix_words = [
+  "if",
+  "then",
+  "else",
+  "match",
+  "in",
+  "do",
+  "yield",
+  "await",
+  "lazy",
+  "try",
+  "not",
+  "orelse",
+  "return",
+  "echo",
+  "ignore",
+  "provide",
+  "assert",
+  "when",
+  "while",
+  "let",
+  "rec",
+]
+
+is_call_head : String -> Int -> Bool
+let is_call_head src start =
+  let prev_c = prev_non_space_char src start
+  if prev_c == -1 || is_newline prev_c then
+    true
+  else if is_ident_char prev_c then
+    match prev_word src start with
+    | Some word -> List.contains word call_prefix_words
+    | None -> false
+  else
+    prev_c != 41 && prev_c != 93 && prev_c != 125 && prev_c != 34 && prev_c != 39
 
 is_function_site : String -> Int -> Int -> Bool
 let is_function_site src start stop =
   let next = next_non_space_char src stop
-  if next == 40 then
+  if next == 40 && is_call_head src start then
     true
-  else if next == 58 && at_line_start src start then
+  else if next == 58 && at_col_zero src start then
     true
   else if next_word src stop == Some "from" then
     true
@@ -621,7 +802,6 @@ let operator_symbols2 = [
   "||",
   "&&",
   "++",
-  "!=",
   "**",
 ]
 
@@ -661,12 +841,12 @@ let name_step src state i =
       BoolLit
     else if is_reserved word then
       Keyword
+    else if is_member_site src i then
+      MemberName
     else if contextual_keyword src i stop word then
       Keyword
     else if is_placeholder_word word then
       Placeholder
-    else if is_member_site src i then
-      MemberName
     else if is_function_site src i stop then
       FunctionName
     else
